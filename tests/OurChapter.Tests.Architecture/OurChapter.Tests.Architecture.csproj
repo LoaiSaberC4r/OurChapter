@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/BuildingBlock/BuildingBlock.Api/BuildingBlock.Api.csproj" />
+    <ProjectReference Include="../../src/BuildingBlock/BuildingBlock.Application/BuildingBlock.Application.csproj" />
+    <ProjectReference Include="../../src/BuildingBlock/BuildingBlock.Domain/BuildingBlock.Domain.csproj" />
+    <ProjectReference Include="../../src/BuildingBlock/BuildingBlock.Infrastructure/BuildingBlock.Infrastructure.csproj" />
+    <ProjectReference Include="../../src/BuildingBlock/BuildingBlock.Infrastructure.EntityFrameworkCore.SqlServer/BuildingBlock.Infrastructure.EntityFrameworkCore.SqlServer.csproj" />
+    <ProjectReference Include="../../src/OurChapter/OurChapter.Api/OurChapter.Api.csproj" />
+    <ProjectReference Include="../../src/OurChapter/OurChapter.Application/OurChapter.Application.csproj" />
+    <ProjectReference Include="../../src/OurChapter/OurChapter.Domain/OurChapter.Domain.csproj" />
+    <ProjectReference Include="../../src/OurChapter/OurChapter.Infrastructure/OurChapter.Infrastructure.csproj" />
+    <ProjectReference Include="../../src/OurChapter/OurChapter.Infrastructure.EntityFrameworkCore.SqlServer/OurChapter.Infrastructure.EntityFrameworkCore.SqlServer.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+</Project>
