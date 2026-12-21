@@ -28,7 +28,7 @@ public static class AccountRoutes
         account.MapGet("/sessions", (IAccounts a, CancellationToken ct) => a.Devices(ct));
         account.MapDelete("/sessions/{id:guid}", (Guid id, IAccounts a, CancellationToken ct) => a.Revoke(id, ct));
         account.MapGet("/history", (IAccounts a, CancellationToken ct) => a.History(ct));
-        foreach (var action in new[] { "password", "setup", "enable", "codes", "delete" })
+        foreach (var action in new[] { "password", "setup", "enable", "disable", "codes", "delete" })
             account.MapPost("/" + action, (Credentials r, IAccounts a, CancellationToken ct) => a.Security(action, r, ct));
     }
 }

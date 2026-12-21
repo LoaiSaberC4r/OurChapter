@@ -15,7 +15,8 @@ internal sealed class Push(OurChapterDbContext db, Actor actor, IDataProtectionP
     public async Task<Receipt> OptIn(Subscribe input, CancellationToken ct)
     {
         var allowed = config.GetSection("Push:AllowedHosts").Get<string[]>() ?? [];
-        Require(allowed.Length > 0, "push.disabled", 503);
+        Require(allowed.Length > 0 && !string.IsNullOrWhiteSpace(config["Push:PublicKey"]) &&
+            !string.IsNullOrWhiteSpace(config["Push:PrivateKey"]) && !string.IsNullOrWhiteSpace(config["Push:Subject"]), "push.disabled", 503);
         Require(Uri.TryCreate(Text(input.Endpoint, 2048), UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
             uri.UserInfo == "" && uri.Fragment == "" && uri.IsDefaultPort && allowed.Contains(uri.IdnHost, StringComparer.OrdinalIgnoreCase), "push.endpoint");
         try

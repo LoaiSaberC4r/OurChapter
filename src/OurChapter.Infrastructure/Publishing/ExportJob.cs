@@ -8,14 +8,14 @@ namespace OurChapter.Infrastructure.Publishing;
 
 internal sealed class Encoder(IConfiguration config) : IQrEncoder
 {
-    public Stream Encode(Guid id, int scale)
+    public Stream Encode(Guid id, int scale, string? color)
     {
         var root = new Uri(config["PublicOrigin"] ?? throw new InvalidOperationException("Set PublicOrigin"));
         Require(root.Scheme == "https" && root.UserInfo.Length == 0);
         var address = new Uri(root, "/api/v1/qr/" + id);
         using var data = QRCodeGenerator.GenerateQrCode(address.AbsoluteUri, QRCodeGenerator.ECCLevel.Q);
         using var png = new PngByteQRCode(data);
-        return new MemoryStream(png.GetGraphic(scale), false);
+        return new MemoryStream(png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true), false);
     }
 }
 public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor, TimeProvider clock, PrivateStorage files, PrintRenderer renderer) : IJobHandler
@@ -45,6 +45,7 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             if (!await Allowed(item, ct)) { item.Revoke(); return; }
             File.Move(files.FilePath(temp, "tmp"), files.FilePath(item.Id, ext), true);
             item.Complete(warning);
+            db.Notices.Add(new Notice { UserId = item.UserId, Kind = "export", SpaceId = item.SpaceId ?? Guid.Empty, Source = item.Id, At = clock.GetUtcNow() });
         }
         finally { files.Remove(temp, "tmp"); }
     }
@@ -86,18 +87,28 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
                     x.Tags,
                     x.Links,
                     x.Extras,
-                    Photos = x.Photos.Select(p => p.AssetId),
+                    x.Creator, x.Created, x.LastEditor, x.Updated,
+                    Photos = x.Photos.OrderBy(p => p.Position).Select(p => p.AssetId),
                     Categories = x.Categories.Select(c => c.CategoryId)
                 });
             }
             if (item.Kind == "category") categoryIds.Add(item.Target!.Value);
-            var categories = db.Categories.AsNoTracking().Where(x => x.SpaceId == actor.Space);
+            var categories = db.Categories.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null);
             if (item.Kind != "world") categories = categories.Where(x => categoryIds.Contains(x.Id));
-            await Write("categories", categories.Select(x => new { x.Id, x.Name, x.Arabic, x.Position }).AsAsyncEnumerable());
+            ids.UnionWith(await categories.Where(c => c.Image != null).Select(c => c.Image!.Value).ToListAsync(ct));
+            await Write("categories", categories.Select(x => new { x.Id, x.Name, x.Arabic, x.Position, x.Image, x.Icon, x.Description, x.Color, x.Hidden }).AsAsyncEnumerable());
             if (item.Kind == "world")
             {
-                await foreach (var book in db.Books.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null).AsAsyncEnumerable().WithCancellation(ct))
-                    await Write("books/" + book.Id, Design.Parse(book.Snapshot));
+                await Write("space", await db.Spaces.Where(s => s.Id == actor.Space).Select(s => new { s.Id, s.Name, s.PhotoId, s.Story,
+                    s.Since, s.Engagement, s.Wedding, s.SpecialDate, s.Theme, s.Color }).SingleAsync(ct));
+                var books = db.Books.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null).OrderBy(x => x.Id);
+                for (var offset = 0; ; offset += 8)
+                {
+                    var batch = await books.Skip(offset).Take(8).ToListAsync(ct);
+                    if (batch.Count == 0) break;
+                    foreach (var book in batch)
+                        await Write("books/" + book.Id, await Application.Books.Studio.AvailableDesign(db, actor.Space, Design.Parse(book.Snapshot), ct));
+                }
             }
         }
         var assets = db.Assets.AsNoTracking().Where(x => x.State == "ready" && x.Deleted == null);
@@ -111,7 +122,7 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             await using var src = files.Read(asset.Id, "original");
             await using var dst = await zip.CreateEntry(path, CompressionLevel.NoCompression).OpenAsync(ct);
             await src.CopyToAsync(dst, ct);
-            manifest.Add(new { asset.Id, path, asset.Mime, asset.Size });
+            manifest.Add(new { asset.Id, path, asset.Mime, asset.Size, asset.Digest, asset.Captured, asset.Seconds, asset.Voice });
         }
         await Write("manifest", new { schema = 1, item.Kind, item.Target, originals = manifest, created = clock.GetUtcNow() });
     }

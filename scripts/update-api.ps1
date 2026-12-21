@@ -7,10 +7,15 @@ function Get-OperationAccess([string]$method,[string]$path) {
         '/auth/(register|login|refresh|verify/|reset/)' {return "Anonymous"}
         '/admin/accounts' {return "accounts.manage"}
         '/admin/catalog' {return "catalog.manage"}
-        '/admin/stats' {return "platform.read"}
+        '/admin/support' {return "support.manage"}
+        '/admin/couples' {return "couples.read"}
+        '/admin/settings' {return "settings.manage"}
+        '/admin/(stats|health)' {return "platform.read"}
         '/admin/audit' {return "audit.read"}
         '/admin/jobs/' {return "jobs.retry"}
-        '/(account|auth/logout|locale|catalog|notifications)' {return "Account"}
+        '/(account|auth/logout|locale|catalog|notifications|support)' {return "Account"}
+        '/books/playback$' {return "Account"}
+        '/media/\{id\}/dependencies$' {return "Space member"}
         '^/api/v1/media' {return "Owner or authorized member"}
         '/exports' {return "Requester and source access"}
         '/invitations/(accept|reject)' {return "Matching verified account"}

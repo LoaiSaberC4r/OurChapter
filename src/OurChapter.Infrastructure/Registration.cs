@@ -27,6 +27,7 @@ public static class Registration
         else services.AddScoped<Actor>().AddSingleton(TimeProvider.System);
         services.AddDbContext<OurChapterDbContext>(o => o.UseSqlServer(config.GetConnectionString("Database")
             ?? throw new InvalidOperationException("Set ConnectionStrings:Database")));
+        services.AddScoped<Application.Journey.IJourneyReadModel, JourneyReadModel>();
         services.AddScoped<IStore>(sp => sp.GetRequiredService<OurChapterDbContext>());
         var protection = services.AddDataProtection().SetApplicationName("OurChapter");
         if (config["Keys:Path"] is string path) protection.PersistKeysToFileSystem(new DirectoryInfo(path));
@@ -51,18 +52,22 @@ public static class Registration
             o.Password.RequireDigit = false;
             o.Lockout.MaxFailedAccessAttempts = 5;
         }).AddEntityFrameworkStores<OurChapterDbContext>().AddDefaultTokenProviders();
-        services.AddScoped<JobPump>();
+        services.AddScoped<JobPump>().AddScoped<Media.StorageMaintenance>().AddScoped<Journey.Reminders>();
         services.AddScoped<IJobHandler, Media.PartCleanup>();
         if (worker) services.AddHostedService<Media.Housekeeping>();
         services.AddScoped<IJobHandler, Governance.Purge>().AddScoped<IJobHandler, Governance.Erase>();
+        services.AddScoped<Application.Governance.ISharedActivity, Governance.SharedActivity>();
         services.AddScoped<Application.Governance.IAdministration, Governance.Administration>();
-        services.AddScoped<IJobHandler, Journey.Notify>().AddScoped<IJobHandler, Journey.CommentNotify>();
+        services.AddScoped<IJobHandler, Journey.AuthorNotify>().AddScoped<IJobHandler, Journey.Notify>().AddScoped<IJobHandler, Journey.CommentNotify>();
         services.AddScoped<IJobHandler, Publishing.ExportJob>().AddScoped<Publishing.PrintRenderer>()
             .AddSingleton<Application.Publishing.IQrEncoder, Publishing.Encoder>();
         services.AddScoped<Application.Library.IAtomic, Atomic>().AddSingleton<Application.Library.ISecrets, Secrets>();
         services.AddSingleton(config.GetSection("Storage").Get<Application.Library.StorageLimits>() ?? new());
         services.AddSingleton<Media.PrivateStorage>().AddSingleton<Application.Library.IObjects>(p => p.GetRequiredService<Media.PrivateStorage>());
         services.AddScoped<IJobHandler, Media.Processor>();
+        services.AddHttpClient<Journey.PushTransport>(c => c.Timeout = TimeSpan.FromSeconds(15))
+            .RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        services.AddScoped<IJobHandler, Journey.PushDelivery>().AddScoped<IJobHandler, Journey.Delivery>();
         services.AddScoped<Application.Journey.IPush, Journey.Push>();
         services.AddScoped<Application.Accounts.IAccounts, Accounts.Accounts>();
         return services;

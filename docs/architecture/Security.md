@@ -17,7 +17,7 @@ Set RecoveryHold=true outside the database on both hosts before restoring any ba
 ## Release gaps
 
 - A legitimate removal request restricts shared access for both partners. Ownership verification, unfreeze, dispute handling and final erasure need approved rules. A malicious request could deny access pending review.
-- Web push opt-in stores protected, host-allowlisted subscription details. No outbound push sender is configured. Operational email delivery and push-provider integration are unverified.
-- A single-process IP limiter and in-memory presence registry do not coordinate replicas. Long streams cannot retract already delivered bytes. Distributed authority, key rotation, TOTP secret encryption at rest and independent abuse testing need review.
-- Decoder resource controls are partial. Production isolation, malformed-media testing, residue cleanup for failed or abandoned uploads, and HEIC/codec portability tests are still required. Chrome sandbox compatibility must be checked in the actual runtime.
+- Web push opt-in stores protected, host-allowlisted subscription details. The VAPID sender uses an HTTPS allowlist and disabled redirects. Production delivery, provider choice and key custody still need validation.
+- A single-process IP limiter and in-memory presence registry do not coordinate replicas. Long streams recheck membership, session and file eligibility at most every 256 KiB. Bytes already delivered cannot be recalled. Distributed authority, key rotation, TOTP secret encryption at rest and independent abuse testing need review.
+- Decoder resource controls are partial. Production isolation, malformed-media testing, residue cleanup for terminal processing failures, and HEIC/codec portability tests are still required. Chrome sandbox compatibility must be checked in the actual runtime.
 - Test QA is representative. Review registration timing, credential-change reauthentication, authorization races, legal retention, secret rotation, data retention, third-party licenses and infrastructure security before release.

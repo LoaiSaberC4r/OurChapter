@@ -36,7 +36,7 @@ public sealed partial class Flows
     }
     private async Task ProcessJobs()
     {
-        for (var i = 0; i < 12; i++)
+        for (var i = 0; i < 80; i++)
         {
             using var scope = app.Services.CreateScope();
             if (!await scope.ServiceProvider.GetRequiredService<JobPump>().Once(Ct)) return;
@@ -68,18 +68,30 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.Forbidden, (await alice.GetAsync(Api + "admin/catalog", Ct)).StatusCode);
         var photo = await UploadPhoto(alice);
         var start = new Personalize("Test", photo, new(2025, 5, 5));
-        await Create(alice, "space", start);
+        var created = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => alice.PostAsJsonAsync(Api + "space", start, Ct)));
+        Assert.Single(created, x => x.IsSuccessStatusCode);
+        Assert.Single(created, x => x.StatusCode == HttpStatusCode.Conflict);
         await Create(alice, "invitations", new Invite(email));
+        var old = new Answer((await app.LastMessage(email)).Split(' ').Last());
+        (await alice.PostAsync(Api + "invitations/resend", null, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await bob.PostAsJsonAsync(Api + "invitations/accept", old, Ct)).StatusCode);
         var proof = new Answer((await app.LastMessage(email)).Split(' ').Last());
         Assert.False((await third.PostAsJsonAsync(Api + "invitations/accept", proof, Ct)).IsSuccessStatusCode);
         var join = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => bob.PostAsJsonAsync(Api + "invitations/accept", proof, Ct)));
         Assert.Single(join, r => r.IsSuccessStatusCode);
+        var current = (await bob.GetFromJsonAsync<SpaceDetails>(Api + "space", Ct))!;
+        var personalization = start with { Version = current.Version, Since = null, Color = "#339999", Wedding = new(2024, 2, 29) };
+        var edits = await Task.WhenAll(alice.PutAsJsonAsync(Api + "space", personalization, Ct), bob.PutAsJsonAsync(Api + "space", personalization, Ct));
+        Assert.Single(edits, x => x.IsSuccessStatusCode);
+        Assert.Single(edits, x => x.StatusCode == HttpStatusCode.Conflict);
+        Assert.Null((await alice.GetFromJsonAsync<SpaceDetails>(Api + "space", Ct))!.Since);
         var other = await UploadPhoto(third);
         await Create(third, "space", start with { Photo = other });
         Assert.Equal(HttpStatusCode.NotFound, (await third.GetAsync(Api + "media/" + photo, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await third.GetAsync(Api + "admin/stats", Ct)).StatusCode);
         (await bob.GetAsync(Api + "media/" + photo + "?preview=true", Ct)).EnsureSuccessStatusCode();
         var category = (await bob.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.First().Id;
+        await CheckCategories(alice, bob, photo);
         var content = new MemoryContent("ذكرى", new DateOnly(2026, 4, 1), [photo], [category]);
         Assert.False((await alice.PostAsJsonAsync(Api + "memories", content with { Photos = [other] }, Ct)).IsSuccessStatusCode);
         var memory = await Create(bob, "memories", content);
@@ -98,6 +110,8 @@ public sealed partial class Flows
             Assert.Equal(547, denied.Number);
             await tx.RollbackAsync(Ct);
         }
+        await CheckSubscription(third, memory.Id, false, "SubscribeMemory");
+        await CheckSubscription(alice, memory.Id, true, "SubscribeMemory");
         await CheckSubscription(third, book.Id, allowed: false);
         await CheckSubscription(bob, book.Id, allowed: true);
         var path = "books/" + book.Id;
@@ -129,6 +143,9 @@ public sealed partial class Flows
         using var zip = new ZipArchive(new MemoryStream(await bob.GetByteArrayAsync(Api + "exports/" + archive.Id + "/download", Ct)));
         Assert.Single(zip.Entries, x => x.FullName.StartsWith("originals/"));
         Assert.DoesNotContain(zip.Entries, x => x.FullName.Contains("capsule"));
+        await StudioWorkflow(alice, bob, photo, category, qr.Id);
+        await BothRecipients(alice, bob, recipient);
+        await DependencyWorkflow(alice, bob, memory.Id, category);
         var deletion = await Create(alice, "deleted", new RemovalInput("memory", memory.Id, 1));
         var request = Api + "deleted/" + deletion.Id;
         (await alice.PostAsync(request + "/request?version=1", null, Ct)).EnsureSuccessStatusCode();
@@ -136,13 +153,26 @@ public sealed partial class Flows
         (await bob.PostAsync(request + "/reject?version=2", null, Ct)).EnsureSuccessStatusCode();
         (await bob.PostAsync(request + "/restore?version=3", null, Ct)).EnsureSuccessStatusCode();
         (await alice.GetAsync(Api + "memories/" + memory.Id, Ct)).EnsureSuccessStatusCode();
+        var held = await Create(alice, "deleted", new RemovalInput("memory", memory.Id, 3));
+        var heldUrl = Api + "deleted/" + held.Id;
+        (await alice.PostAsync(heldUrl + "/request?version=1", null, Ct)).EnsureSuccessStatusCode();
+        (await bob.PostAsync(heldUrl + "/approve?version=2", null, Ct)).EnsureSuccessStatusCode();
+        var queued = await Create(bob, "exports", new OutputRequest(Guid.NewGuid(), "world"));
         await Create(alice, "privacy", new PrivacyInput("book", book.Id));
+        await ProcessJobs();
+        using (var check = app.Services.CreateScope())
+        {
+            var db = check.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+            Assert.True(await db.Memories.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(m => m.Id == memory.Id && m.Deleted != null, Ct));
+            Assert.True(await db.Publications.AnyAsync(p => p.Id == queued.Id && p.State == "revoked", Ct));
+            Assert.False(File.Exists(Path.Combine(app.Root, queued.Id.ToString("N") + ".zip")));
+        }
         Assert.False((await bob.GetAsync(Api + path + "/revisions/1", Ct)).IsSuccessStatusCode);
         Assert.False((await bob.GetAsync(download, Ct)).IsSuccessStatusCode);
         Assert.False((await bob.GetAsync(Api + "media/" + photo, Ct)).IsSuccessStatusCode);
     }
 
-    private async Task CheckSubscription(HttpClient client, Guid book, bool allowed)
+    private async Task CheckSubscription(HttpClient client, Guid book, bool allowed, string method = "Subscribe")
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -166,7 +196,7 @@ public sealed partial class Flows
         }
         await Send(new { protocol = "json", version = 1 });
         Assert.StartsWith("{}", await Receive());
-        await Send(new { type = 1, invocationId = "1", target = "Subscribe", arguments = new[] { book } });
+        await Send(new { type = 1, invocationId = "1", target = method, arguments = new[] { book } });
         var result = await Receive();
         while (!result.Contains("\"type\":3", StringComparison.Ordinal)) result += await Receive();
         if (allowed)

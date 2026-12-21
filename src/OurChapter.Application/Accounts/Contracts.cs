@@ -6,9 +6,9 @@ public sealed record Rotate(string RefreshToken);
 public sealed record SendCode(string Email);
 public sealed record Proof(string Email, string Code, string? NewPassword = null);
 public sealed record Credentials(string Password, string? NewPassword = null, string? Code = null);
-public sealed record Preferences(string DisplayName, string Language, string Zone, bool NotifyEmail);
+public sealed record Preferences(string DisplayName, string Language, string Zone, bool NotifyEmail, string[]? Muted = null);
 public sealed record AuthPair(string AccessToken, string RefreshToken, Guid SessionId, DateTimeOffset Expires);
-public sealed record Profile(Guid Id, string Email, string DisplayName, string Language, string Zone, bool NotifyEmail, bool TwoFactor, Guid? SpaceId);
+public sealed record Profile(Guid Id, string Email, string DisplayName, string Language, string Zone, bool NotifyEmail, bool TwoFactor, Guid? SpaceId, string[]? Muted = null);
 public sealed record DeviceInfo(Guid Id, string Device, DateTimeOffset Created, DateTimeOffset Until, bool Current);
 public sealed record SecurityEvent(string Action, DateTimeOffset At);
 

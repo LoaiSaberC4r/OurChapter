@@ -1,20 +1,21 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using OurChapter.Application.Library;
 using System.Net.Sockets;
 using System.Text.Json;
 
 namespace OurChapter.Infrastructure.Media;
 
-public sealed class Processor(OurChapterDbContext db, PrivateStorage files, IConfiguration config, TimeProvider time) : IJobHandler
+public sealed class Processor(OurChapterDbContext db, PrivateStorage files, IConfiguration config, TimeProvider time, StorageLimits limits) : IJobHandler
 {
     public string Kind => "media";
     public async Task Run(Job job, CancellationToken ct)
     {
         var asset = Found(await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).SingleOrDefaultAsync(x => x.Id == job.Target && x.UserId == job.UserId && x.SpaceId == job.SpaceId, ct));
         if (asset.State != "processing") return;
-        if (!await db.Users.AnyAsync(x => x.Id == job.UserId && !x.ErasureRequested && !x.Suspended, ct)) return;
-        if (job.SpaceId != null && !await db.Members.AnyAsync(x => x.UserId == job.UserId && x.SpaceId == job.SpaceId &&
-            db.Spaces.Any(s => s.Id == x.SpaceId && !s.Restricted), ct)) return;
+        await Authorize(job, ct);
         var temp = Guid.NewGuid();
         try
         {
@@ -24,18 +25,39 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
                 {
                     await using var part = files.Read(chunk.Key, "part");
                     Require(chunk.Offset == dest.Length && part.Length == chunk.Size);
+                    Require(Convert.ToHexString(await SHA256.HashDataAsync(part, ct)) == chunk.Hash, "chunk.incomplete");
+                    part.Position = 0;
                     await part.CopyToAsync(dest, ct);
                 }
                 Require(dest.Length == asset.Size);
             }
-            var header = new byte[16];
+            string digest;
+            var header = new byte[Math.Min(64, asset.Size)];
             await using (var input = files.Read(temp, "tmp"))
             {
                 await input.ReadExactlyAsync(header, ct);
                 Require(Signature(header, asset.Mime), "media.signature");
                 input.Position = 0;
                 await Scan(input, ct);
+                input.Position = 0;
+                if (asset.Kind == "attachment") Attachment.Check(input, asset.Mime);
+                input.Position = 0;
+                digest = Convert.ToHexString(await SHA256.HashDataAsync(input, ct));
             }
+            if (asset.SpaceId is Guid tenant && asset.Scope == "shared")
+            {
+                var existing = await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == tenant && x.Scope == "shared" &&
+                    x.State == "ready" && x.Deleted == null && x.Digest == digest && x.Voice == asset.Voice && x.Mime == asset.Mime)
+                    .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+                if (existing.HasValue)
+                {
+                    asset.Reuse(existing.Value);
+                    db.Jobs.Add(new Job { Kind = "parts", Target = asset.Id, UserId = asset.UserId, SpaceId = tenant, Due = time.GetUtcNow() });
+                    return;
+                }
+            }
+            double? seconds = null;
+            DateTimeOffset? captured = null;
             var path = files.FilePath(temp, "tmp");
             var width = 0;
             var height = 0;
@@ -50,12 +72,23 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
                     "audio/wav" => "wav",
                     "audio/ogg" => "ogg",
                     "audio/mpeg" => "mp3",
+                    "audio/aac" => "aac",
                     _ => "mov"
                 };
                 string[] source = ["-v", "error", "-max_alloc", "134217728", "-protocol_whitelist", "file", "-f", format, "-i", path];
-                using var metadata = JsonDocument.Parse(await Execute("ffprobe", [.. source, "-show_entries", "stream=codec_type,width,height,codec_name", "-of", "json"], ct));
+                using var metadata = JsonDocument.Parse(await Execute("ffprobe", [.. source, "-show_entries", "stream=codec_type,width,height,codec_name:format=duration:format_tags=creation_time", "-of", "json"], ct));
                 var audio = asset.Kind == "audio";
                 var stream = metadata.RootElement.GetProperty("streams").EnumerateArray().First(x => x.GetProperty("codec_type").GetString() == (audio ? "audio" : "video"));
+                var properties = metadata.RootElement.GetProperty("format");
+                if (properties.TryGetProperty("duration", out var duration) && double.TryParse(duration.GetString(), CultureInfo.InvariantCulture, out var length)
+                    && double.IsFinite(length) && length > 0) seconds = length;
+                Require(!asset.Voice || seconds is > 0 && seconds <= limits.VoiceSeconds, "media.duration");
+                if (properties.TryGetProperty("tags", out var tags) && tags.TryGetProperty("creation_time", out var stamp) &&
+                    DateTimeOffset.TryParse(stamp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
+                    captured = date.ToUniversalTime();
+                if (audio) Require(!metadata.RootElement.GetProperty("streams").EnumerateArray().Any(x => x.GetProperty("codec_type").GetString() == "video"));
+                if (asset.Mime == "image/heic") Require(stream.GetProperty("codec_name").GetString() == "hevc");
+                if (asset.Mime == "video/webm") Require(stream.GetProperty("codec_name").GetString() is "vp8" or "vp9" or "av1");
                 if (!audio)
                 {
                     width = stream.GetProperty("width").GetInt32();
@@ -65,23 +98,49 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
                 var variant = audio ? "sample" : "thumb";
                 string[] output = audio ? ["-vn", "-t", "30", "-f", "mp3"] : ["-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease", "-c:v", "mjpeg", "-f", "image2"];
                 await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, .. output, files.FilePath(temp, variant)], ct);
+                if (asset.Mime == "image/heic")
+                {
+                    await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg",
+                        "-f", "image2", files.FilePath(temp, "print")], ct);
+                    File.Move(files.FilePath(temp, "print"), files.FilePath(asset.Id, "print"), true);
+                }
+                if (asset.Kind is "audio" or "video")
+                {
+                    string[] play = audio ? ["-vn", "-c:a", "libmp3lame", "-f", "mp3"] :
+                        ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-threads", "2",
+                         "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-f", "mp4"];
+                    await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", .. play, files.FilePath(temp, "play")], ct);
+                    File.Move(files.FilePath(temp, "play"), files.FilePath(asset.Id, "play"), true);
+                }
                 File.Move(files.FilePath(temp, variant), files.FilePath(asset.Id, variant), true);
             }
+            await Authorize(job, ct);
             File.Move(path, files.FilePath(asset.Id, "original"), true);
-            asset.Process(width, height);
+            asset.Process(width, height, digest, seconds, captured);
             db.Jobs.Add(new Job { Kind = "parts", Target = asset.Id, UserId = asset.UserId, SpaceId = asset.SpaceId, Due = time.GetUtcNow().AddHours(1) });
         }
-        finally { foreach (var v in new[] { "tmp", "sample", "thumb" }) files.Remove(temp, v); }
+        finally { foreach (var v in new[] { "tmp", "sample", "thumb", "play", "print" }) files.Remove(temp, v); }
     }
 
-    public static bool Signature(ReadOnlySpan<byte> b, string mime) => b.Length >= 16 && mime switch
+    private async Task Authorize(Job job, CancellationToken ct)
+    {
+        Require(await db.Users.AnyAsync(x => x.Id == job.UserId && !x.ErasureRequested && !x.Suspended, ct), "auth.denied", 403);
+        Require(job.SpaceId == null || await db.Members.AnyAsync(x => x.UserId == job.UserId && x.SpaceId == job.SpaceId &&
+            db.Spaces.Any(s => s.Id == x.SpaceId && !s.Restricted), ct), "auth.denied", 403);
+    }
+
+    public static bool Signature(ReadOnlySpan<byte> b, string mime) => mime == "text/plain" ? !b.IsEmpty && !b.Contains((byte)0) : b.Length >= 16 && mime switch
     {
         "image/jpeg" => b[0] == 255 && b[1] == 216 && b[2] == 255,
         "image/png" => b[0] == 137 && b[1..].StartsWith("PNG\r\n\u001a\n"u8),
         "image/webp" => b.StartsWith("RIFF"u8) && b[8..].StartsWith("WEBP"u8),
         "image/heic" => b[4..].StartsWith("ftypheic"u8) || b[4..].StartsWith("ftypmif1"u8),
-        "video/mp4" => b[4..].StartsWith("ftyp"u8) && !b[8..].StartsWith("hei"u8),
-        "video/webm" => b[0] == 26 && b[1] == 69 && b[2] == 223 && b[3] == 163,
+        "video/mp4" => b[4..].StartsWith("ftyp"u8) && (b[8..].StartsWith("iso"u8) || b[8..].StartsWith("mp4"u8) || b[8..].StartsWith("avc1"u8)),
+        "video/quicktime" => b[4..].StartsWith("ftypqt  "u8),
+        "audio/mp4" => b[4..].StartsWith("ftyp"u8) && (b[8..].StartsWith("M4A "u8) || b[8..].StartsWith("iso"u8) || b[8..].StartsWith("mp4"u8)),
+        "audio/aac" => b[0] == 255 && (b[1] & 246) == 240,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => b.StartsWith("PK\x03\x04"u8),
+        "video/webm" => b.IndexOf("webm"u8) >= 0 && b[0] == 26 && b[1] == 69 && b[2] == 223 && b[3] == 163,
         "audio/mpeg" => b.StartsWith("ID3"u8) || b[0] == 255 && (b[1] & 224) == 224,
         "audio/wav" => b.StartsWith("RIFF"u8) && b[8..].StartsWith("WAVE"u8),
         "audio/ogg" => b.StartsWith("OggS"u8),
@@ -111,7 +170,7 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
     private static async Task<string> Execute(string name, string[] args, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(45));
+        limit.CancelAfter(TimeSpan.FromMinutes(6));
         var info = new ProcessStartInfo(name) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var arg in args) info.ArgumentList.Add(arg);
         using var process = Process.Start(info)!;

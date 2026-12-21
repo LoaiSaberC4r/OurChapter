@@ -30,10 +30,14 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromMinutes(8));
+            // Keep the privacy and approval reads locked until a destructive purge commits.
+            await using var purge = job.Kind == "purge"
+                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, deadline.Token) : null;
             await handlers.Single(h => h.Kind == job.Kind).Run(job, deadline.Token);
             job.Done = true;
             job.Lease = null;
             await db.SaveChangesAsync(ct);
+            if (purge != null) await purge.CommitAsync(ct);
             Attempts.Add(1, new KeyValuePair<string, object?>("outcome", "ok"));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

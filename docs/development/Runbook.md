@@ -60,4 +60,24 @@ dotnet list OurChapter.sln package --vulnerable --include-transitive --no-restor
 
 Set OC_BROWSER and OC_SCANNER only when the native browser, FFmpeg and a running trusted ClamAV server are available. A standalone local test scanner can be started with `docker run --rm -d --name oc-test-scanner -p 127.0.0.1:3310:3310 clamav/clamav:1.5.4` if the port is free. Wait for the scanner to become healthy. Compose keeps its scanner on an internal network. Without the opt-ins, the browser experiment and/or full library workflow are skipped. Testcontainers creates a separate SQL Server 2022 container for the integration fixture. The fixture never targets the configured application database. Use scripts/verify.ps1 for a faster run without SQL Server and -IncludeSqlServerIntegration to include it.
 
-CI restores tools and packages, builds Release, checks model drift, runs tests, publishes TRX and builds both images. CI does not deploy. Run docker compose config --quiet after setting the two required variables. Use docker compose down to stop local services without removing volumes. No performance baseline has been measured.
+CI restores tools and packages, builds Release, checks model drift, runs tests, publishes TRX and builds both images. CI does not deploy. Run docker compose config --quiet after setting the two required variables. Use docker compose down to stop local services without removing volumes. See [OC-MASTER-002 results](OC-MASTER-002.md) for local measurements.
+
+## Additional opt-in checks
+
+Use a separate temporary directory for synthetic fixtures. Install python-docx, pillow-heif, PyMuPDF and zxing-cpp in a development virtual environment. Run FFmpeg on PATH. In PowerShell with OC_BROWSER and OC_SCANNER set, run the following from the repository root.
+
+```powershell
+$env:OC_MEDIA_FIXTURES = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+python scripts/media-fixtures.py $env:OC_MEDIA_FIXTURES
+$env:OC_REPORT_DIR = $env:OC_MEDIA_FIXTURES
+$env:OC_TEST_COMPOSE_PROJECT = "oc002check"
+docker compose -p $env:OC_TEST_COMPOSE_PROJECT build api worker scanner
+dotnet test --configuration Release --no-build
+python scripts/inspect-print.py
+```
+
+The Compose smoke test requires Docker Desktop with host.docker.internal. It uses one-off containers, binds a random loopback port and uses a separate database on the SQL Testcontainer. It stops the containers after probing readiness. The load test writes development-only plan XML and timings to OC_REPORT_DIR. Keep these outside version control.
+
+The scanner image raises the stream and single-file ceilings to 512 MiB for the 500 MB video limit. Keep scanner limits in step with Storage__PhotoBytes, VideoBytes, AudioBytes, AttachmentBytes, VoiceSeconds, ChunkBytes and Batch. Storage__IdleHours controls incomplete upload cleanup, initially 48 hours. Terminal processing failures stay unavailable for retry. The health endpoint for platform operators checks batches of 250 objects.
+
+For Web Push provide Push__AllowedHosts__0 and any additional exact HTTPS hosts, Push__Subject, Push__PublicKey and Push__PrivateKey from protected configuration to both processes. Use a VAPID key pair in URL-safe base64 format. Never put private keys in source control. Opt-in remains disabled with incomplete configuration. A 404 or 410 from the provider retires the subscription. Other transport failures follow the durable job retry policy. The provider test intercepts the HTTP request locally.

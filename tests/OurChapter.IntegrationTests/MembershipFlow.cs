@@ -1,0 +1,111 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using OurChapter.Application;
+using OurChapter.Application.Accounts;
+using OurChapter.Application.Governance;
+using OurChapter.Application.Library;
+using OurChapter.Domain;
+using OurChapter.Infrastructure.Persistence;
+using System.Net;
+using System.Net.Http.Json;
+
+namespace OurChapter.IntegrationTests;
+
+public sealed partial class Flows
+{
+    private sealed class CalendarClock(DateTimeOffset value) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => value;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedDeletionAndIndependentErasureProtectExistingData(bool personal)
+    {
+        using var a = FreshClient();
+        using var b = FreshClient();
+        var first = Address();
+        var second = Address();
+        await SignedIn(first, a);
+        await SignedIn(second, b);
+        var person = (await a.GetFromJsonAsync<Profile>(Api + "account", Ct))!;
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var image = Convert.FromBase64String("/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAwAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAE0AAQEAAAAAAAAAAAAAAAAAAAAHAQEBAQAAAAAAAAAAAAAAAAAABQcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCABAAEADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCOAN/SgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH/2Q==");
+        var photo = Asset.Start(person.Id, null, "staged", "image/jpeg", image.Length, DateTimeOffset.UtcNow);
+        photo.Append(0, image.Length);
+        photo.Process(64, 64);
+        var files = scope.ServiceProvider.GetRequiredService<Infrastructure.Media.PrivateStorage>();
+        foreach (var variant in new[] { "original", "thumb" }) await File.WriteAllBytesAsync(files.FilePath(photo.Id, variant), image, Ct);
+        db.Assets.Add(photo);
+        db.Catalog.Add(CatalogItem.Create("category", "Sample", "عينة", null));
+        await db.SaveChangesAsync(Ct);
+        var space = await Create(a, "space", new Personalize("private", photo.Id, new(2020, 2, 29)));
+        var pending = (await a.GetFromJsonAsync<SpaceDetails>(Api + "space", Ct))!;
+        Assert.False(pending.Active);
+        var category = (await a.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.First().Id;
+        var item = await Create(a, "memories", new MemoryContent("before", new(2020, 2, 29), [photo.Id], [category]));
+        var summary = (await a.GetFromJsonAsync<Application.Journey.JourneyStats>(Api + "journey", Ct))!;
+        Assert.True(summary.Days > 0);
+        await Create(a, "invitations", new Invite(second));
+        var cancelled = new Answer((await app.LastMessage(second)).Split(' ').Last());
+        (await a.DeleteAsync(Api + "invitations", Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await b.PostAsJsonAsync(Api + "invitations/accept", cancelled, Ct)).StatusCode);
+        await Create(a, "invitations", new Invite(second));
+        var rejected = new Answer((await app.LastMessage(second)).Split(' ').Last());
+        (await b.PostAsJsonAsync(Api + "invitations/reject", rejected, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await b.PostAsJsonAsync(Api + "invitations/accept", rejected, Ct)).StatusCode);
+        await Create(a, "invitations", new Invite(second));
+        var token = new Answer((await app.LastMessage(second)).Split(' ').Last());
+        (await b.PostAsJsonAsync(Api + "invitations/accept", token, Ct)).EnsureSuccessStatusCode();
+        var joined = (await b.GetFromJsonAsync<SpaceDetails>(Api + "space", Ct))!;
+        Assert.True(joined.Active);
+        (await b.GetAsync(Api + "memories/" + item.Id, Ct)).EnsureSuccessStatusCode();
+        var notifications = new Preferences("test", "ar", "Asia/Riyadh", false, ["memory", "capsule"]);
+        (await b.PutAsJsonAsync(Api + "account", notifications, Ct)).EnsureSuccessStatusCode();
+        var other = (await b.GetFromJsonAsync<Profile>(Api + "account", Ct))!;
+        Assert.Equal("ar", other.Language);
+        Assert.Equal("en", (await a.GetFromJsonAsync<Profile>(Api + "account", Ct))!.Language);
+        Assert.Contains("rtl", await b.GetStringAsync(Api + "locale", Ct));
+        Assert.Equal(HttpStatusCode.BadRequest, (await b.PutAsJsonAsync(Api + "account", notifications with { Muted = ["security"] }, Ct)).StatusCode);
+        var localClock = new CalendarClock(new DateTimeOffset(2028, 2, 29, 22, 30, 0, TimeSpan.Zero));
+        var reminders = new Infrastructure.Journey.Reminders(db, localClock);
+        await reminders.Run(Ct);
+        await reminders.Run(Ct);
+        foreach (var member in new[] { person.Id, other.Id })
+        {
+            Assert.Equal(1, await db.Notices.CountAsync(n => n.UserId == member && n.Kind == "date", Ct));
+            Assert.Equal(1, await db.Notices.CountAsync(n => n.UserId == member && n.Kind == "rediscovery", Ct));
+        }
+        Assert.False(Infrastructure.Journey.Reminders.Matches(new DateOnly(2020, 2, 29), new DateOnly(2027, 2, 28)));
+        if (personal)
+        {
+            (await b.PostAsJsonAsync(Api + "account/delete", new Credentials(password), Ct)).EnsureSuccessStatusCode();
+            Assert.Equal(HttpStatusCode.Unauthorized, (await b.GetAsync(Api + "account", Ct)).StatusCode);
+        }
+        else
+        {
+            var deletion = await Create(a, "deleted", new RemovalInput("space", space.Id, joined.Version));
+            var url = Api + "deleted/" + deletion.Id + "/approve?version=" + deletion.Version;
+            Assert.Equal(HttpStatusCode.Forbidden, (await a.PostAsync(url, null, Ct)).StatusCode);
+            (await b.PostAsync(url, null, Ct)).EnsureSuccessStatusCode();
+            Assert.False(await db.Jobs.AnyAsync(j => j.Target == deletion.Id && j.Kind == "purge", Ct));
+        }
+        Assert.False((await a.GetAsync(Api + "memories/" + item.Id, Ct)).IsSuccessStatusCode);
+        Assert.True(await db.Spaces.AnyAsync(s => s.Id == space.Id && s.Restricted, Ct));
+        Assert.True(await db.Memories.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(m => m.SpaceId == space.Id && m.Id == item.Id && m.Deleted == null, Ct));
+    }
+
+    [Fact]
+    public async Task HistoryDeviceAndLogout()
+    {
+        using var client = FreshClient();
+        var (_, pair) = await SignedIn(Address(), client);
+        var devices = await client.GetFromJsonAsync<DeviceInfo[]>(Api + "account/sessions", Ct);
+        Assert.Equal(pair.SessionId, Assert.Single(devices!).Id);
+        Assert.Contains((await client.GetFromJsonAsync<SecurityEvent[]>(Api + "account/history", Ct))!, e => e.Action == "login");
+        (await client.PostAsync(Api + "auth/logout", null, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(Api + "account", Ct)).StatusCode);
+    }
+}

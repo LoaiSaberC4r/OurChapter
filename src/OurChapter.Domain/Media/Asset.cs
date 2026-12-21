@@ -15,35 +15,58 @@ public sealed class Asset : Versioned
     public DateTimeOffset? Deleted { get; private set; }
     public int Width { get; private set; }
     public int Height { get; private set; }
+    public bool Voice { get; private set; }
+    public double? Seconds { get; private set; }
+    public DateTimeOffset? Captured { get; private set; }
+    public string? Digest { get; private set; }
+    public Guid? DuplicateOf { get; private set; }
+    public DateTimeOffset? LastActivity { get; private set; }
     public Guid? CapsuleId { get; private set; }
-    public static Asset Start(Guid owner, Guid? space, string scope, string mime, long size, DateTimeOffset now)
+    public static Asset Start(Guid owner, Guid? space, string scope, string mime, long size, DateTimeOffset now, bool voice = false)
     {
         Rule.Require(size > 0 && (scope is "personal" or "staged" or "capsule" || scope == "shared" && space != null));
         var kind = mime switch
         {
             "image/jpeg" or "image/png" or "image/webp" or "image/heic" => "photo",
-            "video/mp4" or "video/webm" => "video",
-            "audio/mpeg" or "audio/wav" or "audio/ogg" => "audio",
-            "application/pdf" => "attachment",
+            "video/mp4" or "video/quicktime" or "video/webm" => "video",
+            "audio/mpeg" or "audio/wav" or "audio/ogg" or "audio/mp4" or "audio/aac" => "audio",
+            "text/plain" or "application/vnd.openxmlformats-officedocument.wordprocessingml.document" or "application/pdf" => "attachment",
             _ => throw new Rule("media.unsupported")
         };
-        return new Asset { UserId = owner, SpaceId = scope == "shared" ? space : null, Scope = scope, Mime = mime, Kind = kind, Size = size, Created = now };
+        Rule.Require(!voice || kind == "audio", "media.unsupported");
+        return new Asset { Voice = voice, UserId = owner, SpaceId = scope == "shared" ? space : null, Scope = scope, Mime = mime, Kind = kind, Size = size, Created = now };
     }
-    public void Append(long offset, int count)
+    public void Append(long offset, int count, DateTimeOffset? at = null)
     {
         Rule.Require(State == "uploading" && Received == offset && count > 0 && count <= Size - Received, "upload.offset", 409);
-        Received += count; Version++;
+        LastActivity = at; Received += count; Version++;
         if (Received == Size) State = "processing";
     }
-    public void Process(int width, int height)
+    public void Reuse(Guid original)
+    {
+        Rule.Require(Scope == "shared" && State == "processing" && original != Id);
+        DuplicateOf = original; State = "duplicate"; Version++;
+    }
+    public void Cancel()
+    {
+        Rule.Require(State == "uploading", "upload.offset", 409);
+        State = "cancelled"; Version++;
+    }
+    public void Process(int width, int height, string? digest = null, double? seconds = null, DateTimeOffset? captured = null)
     {
         Rule.Require(State == "processing" && (Kind != "photo" || width > 0 && height > 0));
+        Digest = digest; Seconds = seconds; Captured = captured;
         State = "ready"; Width = width; Height = height; Version++;
     }
     public void Share(Guid user, Guid tenant)
     {
         Rule.Require(user == UserId && State == "ready" && Deleted == null && Scope == "staged", "media.scope", 403);
         Scope = "shared"; SpaceId = tenant; Version++;
+    }
+    public void Release(Guid user, Guid capsule)
+    {
+        Rule.Require(user == UserId && Scope == "capsule" && CapsuleId == capsule);
+        CapsuleId = null; Version++;
     }
     public void Enclose(Guid user, Guid capsule)
     {

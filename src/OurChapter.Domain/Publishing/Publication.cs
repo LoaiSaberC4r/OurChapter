@@ -29,11 +29,18 @@ public sealed class QrReference : Versioned, ITenant
     public Guid Target { get; private set; }
     public string Kind { get; private set; } = "";
     public bool Revoked { get; private set; }
+    public string? Color { get; private set; }
+    public string? Destination { get; private set; }
     public int Scale { get; private set; }
-    public static QrReference Create(Guid space, Guid target, string kind, int scale)
+    public static QrReference Create(Guid space, Guid target, string kind, int scale, string? color = null, string? destination = null)
     {
         Rule.Require(scale is >= 2 and <= 20);
-        return new() { SpaceId = space, Target = target, Kind = kind, Scale = scale };
+        Canvas.CheckColor(color);
+        if (color != null) Rule.Require(Convert.FromHexString(color[1..]).All(c => c <= 100), "qr.contrast");
+        if (kind == "external")
+            Rule.Require(destination?.Length <= 2048 && Uri.TryCreate(destination, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "", "qr.invalid");
+        else Rule.Require(destination == null);
+        return new() { SpaceId = space, Target = target, Kind = kind, Scale = scale, Color = color, Destination = destination };
     }
     public void Revoke() { Revoked = true; Version++; }
 }

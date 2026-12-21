@@ -22,7 +22,11 @@ internal sealed partial class Accounts(OurChapterDbContext db, UserManager<Accou
     private static void Check(IdentityResult result) => Require(result.Succeeded, "account.invalid");
     private void Record(Guid user, string action, Guid? target = null) => db.Audits.Add(new Audit { UserId = user, Target = target, At = Now, Action = action });
     private Task<Account> Current(CancellationToken ct) => db.Users.SingleAsync(x => x.Id == actor.User, ct);
-    private Task Alert(Account user, CancellationToken ct) => Mail(user.Email!, user.Language == "ar" ? "نشاط أمني جديد في حسابك" : "New account security activity", ct);
+    private Task Alert(Account user, CancellationToken ct)
+    {
+        db.Notices.Add(new Notice { UserId = user.Id, Kind = "security", At = Now, Source = Guid.NewGuid() });
+        return Mail(user.Email!, user.Language == "ar" ? "نشاط أمني جديد في حسابك" : "New account security activity", ct);
+    }
     private Task Mail(string to, string body, CancellationToken ct) => outbox.QueueAsync(new QueueEmailMessage(
         Guid.NewGuid().ToString("N"), to, "OurChapter", System.Net.WebUtility.HtmlEncode(body), body), ct);
 
@@ -30,7 +34,6 @@ internal sealed partial class Accounts(OurChapterDbContext db, UserManager<Accou
     {
         var email = Address(data.Email);
         Password(data.Password);
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var user = await users.FindByEmailAsync(email);
         if (user is null)
         {
@@ -47,8 +50,6 @@ internal sealed partial class Accounts(OurChapterDbContext db, UserManager<Accou
         {
             _ = users.PasswordHasher.HashPassword(user, data.Password);
         }
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
     }
 
     public async Task Send(string purpose, string email, CancellationToken ct)
@@ -90,9 +91,9 @@ internal sealed partial class Accounts(OurChapterDbContext db, UserManager<Accou
         var email = Address(proof.Email);
         if (purpose == "reset") Password(proof.NewPassword);
         var now = Now;
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var user = purpose == "change" ? await Current(ct) : await users.FindByEmailAsync(email);
         if (user is null || user.Suspended || user.ErasureRequested) throw Denied();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var challenge = await db.Challenges.SingleOrDefaultAsync(x => x.UserId == user.Id && x.Destination == email &&
             x.Purpose == purpose && !x.Closed && x.Until > now && x.Attempts < options.Attempts, ct) ?? throw Denied();
         var digest = tokens.Digest($"{purpose}:{challenge.Id}:{proof.Code}");

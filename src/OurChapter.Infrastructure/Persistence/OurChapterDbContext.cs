@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace OurChapter.Infrastructure.Persistence;
 
-public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbContext> options, Actor? actor = null)
+public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbContext> options, Actor? actor = null, TimeProvider? clock = null)
     : IdentityDbContext<Account, IdentityRole<Guid>, Guid>(options), IStore
 {
     public Guid? CurrentUser => actor?.User;
@@ -25,6 +25,28 @@ public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbCon
         CancellationToken cancellationToken = default)
     {
         PrepareSqliteRowVersions();
+        if (Database.IsSqlServer())
+        {
+            if (actor?.Tenant is Guid space && actor.Session != Guid.Empty)
+            {
+                var changes = ChangeTracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted &&
+                    (e.Entity is Memory or Book or Category or Space or Deletion ||
+                    e.Entity is Asset asset && asset.SpaceId == space && asset.Scope == "shared")).ToList();
+                foreach (var change in changes)
+                {
+                    var target = (Entity)change.Entity;
+                    var kind = target.GetType().Name.ToLowerInvariant();
+                    var action = change.State == EntityState.Added ? "created" : "updated";
+                    if (target is Recoverable && change.Property(nameof(Recoverable.Deleted)).IsModified)
+                        action = ((Recoverable)target).Deleted.HasValue ? "deleted" : "restored";
+                    Audits.Add(new Audit { UserId = actor.User, Target = target.Id, At = (clock ?? TimeProvider.System).GetUtcNow(),
+                        Action = $"shared.{space:N}.{kind}.{action}" });
+                }
+            }
+            foreach (var notice in ChangeTracker.Entries<Notice>().Where(e => e.State == EntityState.Added).Select(e => e.Entity).ToList())
+                if (!Jobs.Local.Any(j => j.Kind == "deliver" && j.Target == notice.Id))
+                    Jobs.Add(new Job { Kind = "deliver", Target = notice.Id, UserId = notice.UserId, SpaceId = notice.SpaceId, Due = notice.At });
+        }
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 

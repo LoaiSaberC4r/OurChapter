@@ -10,9 +10,9 @@ public sealed partial class Flows(SqlFixture app) : IClassFixture<SqlFixture>
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private readonly string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
     private static string Address() => Guid.NewGuid().ToString("N") + "@example.test";
-    private async Task<(HttpClient Client, AuthPair Tokens)> SignedIn(string email)
+    private async Task<(HttpClient Client, AuthPair Tokens)> SignedIn(string email, HttpClient? existing = null)
     {
-        var client = app.CreateClient();
+        var client = existing ?? app.CreateClient();
         (await client.PostAsJsonAsync("/api/v1/auth/register", new Register(email, password), Ct)).EnsureSuccessStatusCode();
         var proof = new Proof(email, (await app.LastMessage(email)).Split(' ').Last());
         (await client.PostAsJsonAsync("/api/v1/auth/verify/confirm", proof, Ct)).EnsureSuccessStatusCode();

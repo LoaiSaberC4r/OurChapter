@@ -2,12 +2,12 @@ using System.Text.Json;
 using OurChapter.Application.Library;
 namespace OurChapter.Application.Publishing;
 
-public sealed record OutputRequest(Guid Operation, string Kind, Guid? Target = null, PrintSettings? Print = null);
-public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null);
+public sealed record OutputRequest(Guid Operation, string Kind, Guid? Target = null, PrintSettings? Print = null, int? Revision = null);
+public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null, bool PageNumbers = false);
 public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning);
-public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6);
-public sealed record TargetInfo(Guid Id, string Kind);
-public interface IQrEncoder { Stream Encode(Guid id, int scale); }
+public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6, string? Color = null, string? Destination = null);
+public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null);
+public interface IQrEncoder { Stream Encode(Guid id, int scale, string? color); }
 
 public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncoder qr, TimeProvider time) : ISlice
 {
@@ -18,7 +18,9 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         return kind switch
         {
             "world" => target == null,
-            "category" => await db.Categories.AnyAsync(x => x.Id == target && x.SpaceId == space, ct),
+            "external" => target == Guid.Empty,
+            "gallery" => target == space,
+            "category" => await db.Categories.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Deleted == null, ct),
             "memory" => await db.Memories.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Deleted == null, ct),
             "pdf" or "book" => await db.Books.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Deleted == null, ct),
             "media" => await db.Assets.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Scope == "shared" && x.State == "ready" && x.Deleted == null, ct),
@@ -36,16 +38,21 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             Require(existing.Kind == data.Kind && existing.Target == data.Target && scope == existing.SpaceId, "conflict", 409);
             return new(existing.Id);
         }
+        Require(data.Kind == "pdf" || data.Revision == null && data.Print == null);
         var print = data.Print ?? new();
         int? revision = null;
         if (data.Kind == "pdf")
         {
+            var revisions = db.Revisions.Where(x => x.BookId == data.Target && x.SpaceId == scope);
+            if (data.Revision.HasValue) revisions = revisions.Where(x => x.Number == data.Revision);
+            var chosen = Found(await revisions.OrderByDescending(x => x.Number).FirstOrDefaultAsync(ct));
+            var design = Design.Parse(chosen.Snapshot);
+            if (data.Print == null) print = new(design.Size, design.Landscape);
             Require(print.Size is "A4" or "A5" or "square");
-            var book = await db.Books.SingleAsync(x => x.Id == data.Target && x.SpaceId == scope && x.Deleted == null, ct);
-            var pages = Design.Parse(book.Snapshot).Pages;
+            var pages = design.Pages;
             Require(pages.Length > 0 && (print.Pages == null || print.Pages.Length > 0 && print.Pages.Distinct().Count() == print.Pages.Length &&
                 print.Pages.All(id => pages.Any(p => p.Id == id))));
-            revision = await db.Revisions.Where(x => x.BookId == book.Id && x.SpaceId == scope).MaxAsync(x => x.Number, ct);
+            revision = chosen.Number;
         }
         var item = Publication.Queue(actor.User, actor.Session, scope, data.Operation, data.Kind, data.Target, revision, JsonSerializer.Serialize(print), time.GetUtcNow());
         db.Publications.Add(item);
@@ -76,12 +83,14 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         var info = await Status(id, ct);
         Require(info.State == "ready", "missing", 404);
         var ext = info.Kind == "pdf" ? "pdf" : "zip";
-        return new(files.Read(id, ext), "application/" + ext, "OurChapter." + ext);
+        return new(files.Read(id, ext), "application/" + ext, "OurChapter." + ext, token => db.Publications.AsNoTracking().AnyAsync(x =>
+            x.Id == id && x.State == "ready" && x.UserId == actor.User && x.Until > time.GetUtcNow() &&
+            (x.SpaceId == null || x.SpaceId == actor.Tenant), token));
     }
     public async Task<Receipt> CreateQr(ReferenceRequest r, CancellationToken ct)
     {
-        Require(r.Kind is "memory" or "book" or "media" && await Available(db, actor.Space, r.Kind, r.Target, ct), "missing", 404);
-        var item = QrReference.Create(actor.Space, r.Target, r.Kind, r.Scale);
+        Require(r.Kind is "memory" or "book" or "media" or "gallery" or "category" or "external" && await Available(db, actor.Space, r.Kind, r.Target, ct), "missing", 404);
+        var item = QrReference.Create(actor.Space, r.Target, r.Kind, r.Scale, r.Color, r.Destination);
         db.Qr.Add(item);
         await db.SaveChangesAsync(ct);
         return new(item.Id);
@@ -95,9 +104,12 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
     public async Task<TargetInfo> Target(Guid id, CancellationToken ct)
     {
         var item = await Resolve(id, ct);
-        return new(item.Target, item.Kind);
+        return new(item.Target, item.Kind, item.Destination);
     }
-    public async Task<Download> Code(Guid id, CancellationToken ct) => new(qr.Encode(id, (await Resolve(id, ct)).Scale), "image/png");
+    public async Task<Download> Code(Guid id, CancellationToken ct) {
+        var item = await Resolve(id, ct);
+        return new(qr.Encode(id, item.Scale, item.Color), "image/png");
+    }
     public async Task RevokeQr(Guid id, CancellationToken ct)
     {
         (await Resolve(id, ct)).Revoke();

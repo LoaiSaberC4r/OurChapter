@@ -12,7 +12,7 @@ public sealed class Deletion : Versioned, ITenant
     public bool Closed { get; private set; }
     public Guid? ProposedBy { get; private set; }
     public static Deletion Start(Guid space, Guid target, Guid user, string kind, DateTimeOffset now)
-        => new() { SpaceId = space, Target = target, Requester = user, Kind = kind, Due = now.AddDays(30) };
+        => new() { SpaceId = space, Target = target, Requester = user, Kind = kind, Due = kind == "space" ? DateTimeOffset.MaxValue : now.AddDays(30) };
     public void Propose(Guid partner, int version)
     {
         Rule.Require(!Closed && State == "recoverable", "deletion.state", 409);
@@ -22,6 +22,12 @@ public sealed class Deletion : Versioned, ITenant
     {
         Rule.Require(!Closed && State == "pending" && ProposedBy != partner, "deletion.approval", 403);
         Advance(version); State = accept ? "approved" : "recoverable"; ProposedBy = null;
+    }
+    public void CloseSpaceRequest(bool approved)
+    {
+        Rule.Require(Kind == "space" && State == (approved ? "approved" : "recoverable"));
+        Closed = true;
+        State = approved ? "restricted" : "rejected";
     }
     public void Restore(int version, DateTimeOffset now)
     {

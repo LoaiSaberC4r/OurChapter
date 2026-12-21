@@ -25,15 +25,15 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
                 FluentValidation.ValidationException or System.Text.Json.JsonException => (400, "invalid"),
                 DbUpdateConcurrencyException => (409, "conflict"),
                 DbUpdateException { InnerException: SqlException { Number: 2601 or 2627 or 547 or 1205 } } => (409, "conflict"),
-                SqlException { Number: 1205 } => (409, "conflict"),
+                Exception e when e.GetBaseException() is SqlException { Number: 1205 } => (409, "conflict"),
                 _ => (500, "internal")
             };
             if (status == 500) log.LogError("Failure {ExceptionType} {Correlation}", ex.GetType().Name, ctx.TraceIdentifier);
-            await Write(ctx, status, code);
+            await Write(ctx, status, code, ex as FluentValidation.ValidationException);
         }
         log.LogInformation("{Method} {Endpoint} {Status} {Correlation}", ctx.Request.Method, ctx.GetEndpoint()?.DisplayName, ctx.Response.StatusCode, ctx.TraceIdentifier);
     }
-    public static Task Write(HttpContext ctx, int status, string code)
+    public static Task Write(HttpContext ctx, int status, string code, FluentValidation.ValidationException? validation = null)
     {
         var ar = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar";
         var title = status switch
@@ -46,9 +46,11 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
             >= 500 => ar ? "الخدمة غير متاحة" : "Service unavailable",
             _ => ar ? "طلب غير صالح" : "Invalid request"
         };
-        return Results.Problem(statusCode: status, title: title, extensions: new Dictionary<string, object?>
+        var fields = validation?.Errors.Select(e => e.PropertyName).Distinct().ToDictionary(field => field, field => new[] { Errors.Field(field, ar) });
+        return Results.Problem(statusCode: status, title: Errors.Message(code, ar, title), extensions: new Dictionary<string, object?>
         {
             ["code"] = code,
+            ["errors"] = fields,
             ["traceId"] = ctx.TraceIdentifier
         }).ExecuteAsync(ctx);
     }

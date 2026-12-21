@@ -5,6 +5,13 @@ public sealed class Book : Recoverable
     private Book() { }
     public string Title { get; private set; } = "";
     public string Snapshot { get; private set; } = "";
+    public DateTimeOffset? Created { get; private set; }
+    public DateTimeOffset? Updated { get; private set; }
+    public void Stamp(DateTimeOffset at, bool created)
+    {
+        if (created) Created = at;
+        Updated = at;
+    }
     public bool Final { get; private set; }
     public int Cursor { get; private set; } = 1;
     public int? Redo { get; private set; }

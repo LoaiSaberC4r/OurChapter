@@ -7,6 +7,7 @@ public sealed partial class OurChapterDbContext
     public DbSet<Interaction> Interactions => Set<Interaction>();
     private void ConfigureJourney(ModelBuilder b)
     {
+        b.Entity<Journey.PushAttempt>().ToTable("PushAttempts", "notifications").HasIndex(x => new { x.Notice, x.Device }).IsUnique();
         b.Entity<Journey.Subscription>().ToTable("PushSubscriptions", "notifications").HasIndex(x => new { x.UserId, x.Key }).IsUnique();
         b.Entity<Capsule>().ToTable("Capsules", "capsules").HasQueryFilter("ActorVisibility", x => x.SpaceId == Tenant);
         b.Entity<Capsule>().HasIndex(x => new { x.SpaceId, x.Recipient, x.Opens });

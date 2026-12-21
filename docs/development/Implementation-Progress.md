@@ -1,4 +1,10 @@
-# OC-MASTER-001 implementation and acceptance report
+# OurChapter implementation progress
+
+## OC-MASTER-002
+
+Continue on [PR 1](https://github.com/LoaiSaberC4r/OurChapter/pull/1) from 38757c5. See the [module report, measurements and acceptance checklist](OC-MASTER-002.md), [requirement traceability](Requirement-Traceability.md) and [command and query ADR](../adr/002-Command-and-query-boundaries.md). The previous report below is retained for historical comparison. Its missing-source assumptions, limits and verification figures have been superseded.
+
+## OC-MASTER-001 historical implementation and acceptance report
 
 Overall status **In Progress**. This is a development backend with verified representative workflows. Full product acceptance and production readiness remain open.
 

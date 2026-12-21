@@ -12,6 +12,12 @@ One OurChapterDbContext uses SQL Server with Identity and explicit per-module co
 | 20261221144029 Governance | recoverable deletions, approvals, privacy cases |
 | 20261221144339 TenantPhotos | SQL-only composite FKs for tenant and photo type on primary and associated photos |
 | 20261221144900 PushConsent | protected per-user push subscriptions |
+| 20261221153127 PersonalizationAndCategories | Nullable start date, milestones, default snapshots, category recovery, creator and editor metadata, photo positions |
+| 20261221153456 MediaProcessing | Digest, voice flag, duration, duplicate ID, capture metadata, upload activity |
+| 20261221153928 RecipientAndPrintOptions | Capsule recipient mode, QR color and destination |
+| 20261221154531 NotificationsAndSupport | Muted kinds, notice targets, unique device delivery attempts and support metadata |
+| 20261221155227 GalleryProjection | Covering index for tenant, deletion state, date and UUID order |
+| 20261221160357 BookActivityTimes | Creation and edit times for new book operations. Historical values remain nullable |
 
 TenantPhotos narrows the asset kind to 20 characters. The known values are photo, video, audio and attachment. Review out-of-band data before any existing database upgrade. Two manually authored foreign keys use a stored computed discriminator and unique index because a personal asset has a nullable tenant and EF alternate keys cannot represent it. Keep these constraints during future schema changes.
 

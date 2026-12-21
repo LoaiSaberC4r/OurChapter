@@ -6,14 +6,25 @@ public interface IObjects
     Stream Read(Guid key, string variant);
     void Remove(Guid key, string variant);
 }
-public sealed record Upload(string Scope, string Mime, long Size);
-public sealed record UploadState(Guid Id, long Received, long Size, string State, int Version);
-public sealed record AssetInfo(Guid Id, string Scope, string Mime, string Kind, long Size, int Width, int Height, int Version);
+public sealed record Upload(string Scope, string Mime, long Size, bool Voice = false);
+public sealed record UploadState(Guid Id, long Received, long Size, string State, int Version, Guid? DuplicateOf = null);
+public sealed record AssetInfo(Guid Id, string Scope, string Mime, string Kind, long Size, int Width, int Height, int Version, double? Seconds = null, bool Voice = false, DateTimeOffset? Captured = null);
 public sealed class StorageLimits
 {
-    public long MaxBytes { get; init; } = 100_000_000;
+    public long MaxBytes { get; init; } = long.MaxValue;
+    public long PhotoBytes { get; init; } = 25_000_000;
+    public long VideoBytes { get; init; } = 500_000_000;
+    public long AudioBytes { get; init; } = 100_000_000;
+    public long AttachmentBytes { get; init; } = 50_000_000;
+    public int VoiceSeconds { get; init; } = 1800;
+    public int IdleHours { get; init; } = 48;
+    public long Limit(string kind) => Math.Min(MaxBytes, kind switch
+    {
+        "photo" => PhotoBytes, "video" => VideoBytes, "audio" => AudioBytes, "attachment" => AttachmentBytes,
+        _ => throw new Rule("media.unsupported")
+    });
     public int ChunkBytes { get; init; } = 4_194_304;
-    public int Batch { get; init; } = 30;
+    public int Batch { get; init; } = 20;
 }
 public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimits limits, TimeProvider time) : ISlice
 {
@@ -31,18 +42,40 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
         var list = new List<UploadState>();
         foreach (var item in items)
         {
-            Require(item.Size <= limits.MaxBytes, "media.limit", 413);
-            var asset = Asset.Start(actor.User, actor.Tenant, item.Scope, item.Mime, item.Size, time.GetUtcNow());
+            Require(item != null, "invalid");
+            var asset = Asset.Start(actor.User, actor.Tenant, item!.Scope, item.Mime, item.Size, time.GetUtcNow(), item.Voice);
+            Require(asset.Size <= limits.Limit(asset.Kind), "media.limit", 413);
             db.Assets.Add(asset);
             list.Add(State(asset));
         }
         await db.SaveChangesAsync(ct);
         return list;
     }
-    private static UploadState State(Asset x) => new(x.Id, x.Received, x.Size, x.State, x.Version);
+    private static UploadState State(Asset x) => new(x.Id, x.Received, x.Size, x.State, x.Version, x.DuplicateOf);
+    public async Task Cancel(Guid id, CancellationToken ct)
+    {
+        var asset = await Owned(id, ct);
+        asset.Cancel();
+        await db.SaveChangesAsync(ct);
+    }
+    public async Task Retry(Guid id, CancellationToken ct)
+    {
+        var asset = await Owned(id, ct);
+        Require(asset.State == "processing", "upload.offset", 409);
+        var job = Found(await db.Jobs.SingleOrDefaultAsync(j => j.Kind == "media" && j.Target == id && j.UserId == actor.User && j.Failed, ct));
+        job.Failed = false;
+        job.Attempts = 0;
+        job.Due = time.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+    }
     private async Task<Asset> Owned(Guid id, CancellationToken ct) => Found(await db.Assets.SingleOrDefaultAsync(x =>
         x.Id == id && x.UserId == actor.User && x.CapsuleId == null && x.Deleted == null, ct));
-    public async Task<UploadState> Status(Guid id, CancellationToken ct) => State(await Owned(id, ct));
+    public async Task<UploadState> Status(Guid id, CancellationToken ct)
+    {
+        var state = State(await Owned(id, ct));
+        return state.State == "processing" && await db.Jobs.AnyAsync(j => j.Kind == "media" && j.Target == id && j.Failed, ct)
+            ? state with { State = "failed" } : state;
+    }
     public async Task<UploadState> Append(Guid id, long offset, long? length, Stream body, CancellationToken ct)
     {
         Require(length is > 0 && length <= limits.ChunkBytes, "chunk.size", 413);
@@ -57,7 +90,7 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
                 Require(await db.Chunks.AnyAsync(x => x.AssetId == id && x.Offset == offset && x.Hash == hash, ct), "upload.offset", 409);
                 return State(asset);
             }
-            asset.Append(offset, (int)length.Value);
+            asset.Append(offset, (int)length.Value, time.GetUtcNow());
             db.Chunks.Add(new Chunk { AssetId = id, Offset = offset, Key = key, Hash = hash, Size = (int)length.Value });
             if (asset.State == "processing")
                 db.Jobs.Add(new Job { Kind = "media", SpaceId = asset.SpaceId, UserId = actor.User, Target = id, Due = time.GetUtcNow() });
@@ -71,14 +104,22 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
         .Where(x => x.Scope != "capsule" && x.Deleted == null && x.State == "ready" &&
             (x.SpaceId == actor.Tenant && x.SpaceId != null || x.SpaceId == null && x.UserId == actor.User))
         .OrderByDescending(x => x.Created).ThenBy(x => x.Id).Skip(Math.Max(0, offset)).Take(50)
-        .Select(x => new AssetInfo(x.Id, x.Scope, x.Mime, x.Kind, x.Size, x.Width, x.Height, x.Version)).ToListAsync(ct);
-    public async Task<Download> Read(Guid id, bool preview, bool original, CancellationToken ct)
+        .Select(x => new AssetInfo(x.Id, x.Scope, x.Mime, x.Kind, x.Size, x.Width, x.Height, x.Version, x.Seconds, x.Voice, x.Captured)).ToListAsync(ct);
+    public async Task<Download> Read(Guid id, bool preview, bool original, CancellationToken ct, bool playback = false)
     {
         var asset = Found(await db.Assets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Scope != "capsule" &&
             x.Deleted == null && x.State == "ready" && (x.SpaceId == actor.Tenant && x.SpaceId != null || x.SpaceId == null && x.UserId == actor.User), ct));
+        Task<bool> Available(CancellationToken token) => db.Assets.AsNoTracking().AnyAsync(x => x.Id == id && x.State == "ready" &&
+            x.Deleted == null && x.Scope != "capsule" && (x.SpaceId != null && x.SpaceId == actor.Tenant || x.SpaceId == null && x.UserId == actor.User), token);
+        Require(!(original && (preview || playback)) && !(preview && playback));
+        if (playback)
+        {
+            Require(asset.Kind is "video" or "audio");
+            return new(storage.Read(id, "play"), asset.Kind == "video" ? "video/mp4" : "audio/mpeg", Eligible: Available);
+        }
         Require(!preview || asset.Kind != "attachment");
         var audio = asset.Kind == "audio";
         return new(storage.Read(id, preview ? (audio ? "sample" : "thumb") : "original"), preview ? (audio ? "audio/mpeg" : "image/jpeg") : asset.Mime,
-            original || asset.Kind == "attachment" ? id.ToString() : null);
+            original || asset.Kind == "attachment" ? id.ToString() : null, Available);
     }
 }

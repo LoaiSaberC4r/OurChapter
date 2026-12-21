@@ -230,11 +230,21 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CapsuleId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset?>("Captured")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<DateTimeOffset>("Created")
                         .HasColumnType("datetimeoffset");
 
                     b.Property<DateTimeOffset?>("Deleted")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Digest")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid?>("DuplicateOf")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<int>("Height")
                         .HasColumnType("int");
@@ -243,6 +253,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTimeOffset?>("LastActivity")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<string>("Mime")
                         .IsRequired()
@@ -254,6 +267,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("Scope")
                         .IsRequired()
                         .HasColumnType("nvarchar(450)");
+
+                    b.Property<double?>("Seconds")
+                        .HasColumnType("float");
 
                     b.Property<long>("Size")
                         .HasColumnType("bigint");
@@ -272,12 +288,18 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("int");
 
+                    b.Property<bool>("Voice")
+                        .HasColumnType("bit");
+
                     b.Property<int>("Width")
                         .HasColumnType("int");
 
                     b.HasKey("Id");
 
                     b.HasIndex("UserId", "Scope");
+
+                    b.HasIndex("SpaceId", "Digest", "Voice")
+                        .HasFilter("[Scope] = N'shared' AND [Digest] IS NOT NULL AND [Deleted] IS NULL");
 
                     b.HasIndex("SpaceId", "Id", "Kind")
                         .IsUnique();
@@ -292,6 +314,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("Created")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<int>("Cursor")
                         .HasColumnType("int");
@@ -316,6 +341,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateTimeOffset?>("Updated")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<int>("Version")
                         .IsConcurrencyToken()
                         .HasColumnType("int");
@@ -333,6 +361,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<Guid>("Author")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Both")
+                        .HasColumnType("bit");
 
                     b.Property<string>("Contents")
                         .IsRequired()
@@ -410,8 +441,32 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("Arabic")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("Color")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("DefaultArabic")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("DefaultName")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int?>("DefaultPosition")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DefaultStyle")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("Deleted")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<bool>("Hidden")
                         .HasColumnType("bit");
+
+                    b.Property<string>("Icon")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<Guid?>("Image")
                         .HasColumnType("uniqueidentifier");
@@ -618,6 +673,12 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTimeOffset?>("Created")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("Creator")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateOnly>("Date")
                         .HasColumnType("date");
 
@@ -630,6 +691,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.PrimitiveCollection<string>("Extras")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("LastEditor")
+                        .HasColumnType("uniqueidentifier");
 
                     b.PrimitiveCollection<string>("Links")
                         .IsRequired()
@@ -659,6 +723,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<DateTimeOffset?>("Updated")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<int>("Version")
                         .IsConcurrencyToken()
                         .HasColumnType("int");
@@ -667,7 +734,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("Primary");
 
-                    b.HasIndex("SpaceId", "Deleted", "Date");
+                    b.HasIndex("SpaceId", "Creator", "Date");
+
+                    b.HasIndex("SpaceId", "Deleted", "Date", "Id");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex("SpaceId", "Deleted", "Date", "Id"), new[] { "Title", "Primary", "Location", "Version" });
 
                     b.ToTable("Memories", "memories", t =>
                         {
@@ -688,9 +759,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.HasKey("MemoryId", "CategoryId");
 
-                    b.HasIndex("SpaceId", "CategoryId");
-
                     b.HasIndex("SpaceId", "MemoryId");
+
+                    b.HasIndex("SpaceId", "CategoryId", "MemoryId");
 
                     b.ToTable("MemoryCategories", "memories");
                 });
@@ -708,6 +779,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)")
                         .HasComputedColumnSql("CONVERT(nvarchar(20),N'photo')", true);
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
 
                     b.Property<Guid>("SpaceId")
                         .HasColumnType("uniqueidentifier");
@@ -736,6 +810,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("Read")
                         .HasColumnType("bit");
+
+                    b.Property<Guid?>("Resource")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("Source")
                         .HasColumnType("uniqueidentifier");
@@ -847,6 +924,12 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("Color")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Destination")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -921,6 +1004,12 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Active")
                         .HasColumnType("bit");
 
+                    b.Property<string>("Color")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateOnly?>("Engagement")
+                        .HasColumnType("date");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -931,7 +1020,7 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Restricted")
                         .HasColumnType("bit");
 
-                    b.Property<DateOnly>("Since")
+                    b.Property<DateOnly?>("Since")
                         .HasColumnType("date");
 
                     b.Property<DateOnly?>("SpecialDate")
@@ -947,9 +1036,39 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("int");
 
+                    b.Property<DateOnly?>("Wedding")
+                        .HasColumnType("date");
+
                     b.HasKey("Id");
 
                     b.ToTable("Spaces", "couple");
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.SupportTicket", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Closed")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Topic")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Closed");
+
+                    b.ToTable("Support", "administration");
                 });
 
             modelBuilder.Entity("OurChapter.Infrastructure.Email.EmailOutboxMessage", b =>
@@ -1023,6 +1142,29 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("EmailOutboxMessages", (string)null);
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Journey.PushAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("Device")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("Notice")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Notice", "Device")
+                        .IsUnique();
+
+                    b.ToTable("PushAttempts", "notifications");
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Journey.Subscription", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1084,6 +1226,10 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTimeOffset?>("LockoutEnd")
                         .HasColumnType("datetimeoffset");
+
+                    b.PrimitiveCollection<string>("Muted")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("NormalizedEmail")
                         .HasMaxLength(256)

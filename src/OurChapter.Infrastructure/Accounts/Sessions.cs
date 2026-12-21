@@ -16,13 +16,13 @@ internal sealed partial class Accounts
     public async Task<AuthPair> Login(Login data, CancellationToken ct)
     {
         if (data.Password is not { Length: > 0 and <= 128 }) throw Denied();
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var user = await users.FindByEmailAsync(Address(data.Email));
         if (user == null)
         {
             _ = users.PasswordHasher.HashPassword(new Account(), data.Password);
             throw Denied();
         }
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var locked = await users.IsLockedOutAsync(user);
         if (locked || !user.EmailConfirmed || user.Suspended || user.ErasureRequested ||
            !await users.CheckPasswordAsync(user, data.Password) || !await SecondFactor(user, data.SecondFactor))
@@ -92,24 +92,30 @@ internal sealed partial class Accounts
     public async Task<Profile> Profile(CancellationToken ct)
     {
         var x = await Current(ct);
-        return new(x.Id, x.Email!, x.DisplayName, x.Language, x.Zone, x.NotifyEmail, x.TwoFactorEnabled, actor.Tenant);
+        return new(x.Id, x.Email!, x.DisplayName, x.Language, x.Zone, x.NotifyEmail, x.TwoFactorEnabled, actor.Tenant, x.Muted);
     }
     public async Task Update(Preferences p, CancellationToken ct)
     {
         Require(p.Language is "ar" or "en" && TimeZoneInfo.TryFindSystemTimeZoneById(p.Zone, out _));
         var user = await Current(ct);
+        if (p.Muted != null)
+        {
+            Require(p.Muted.Length <= 12 && p.Muted.All(k => k is "book" or "memory" or "date" or "comment" or "reaction" or "rediscovery" or "joined" or "capsule"));
+            user.Muted = p.Muted.Distinct().ToArray();
+        }
         user.DisplayName = Text(p.DisplayName, 120); user.Language = p.Language; user.Zone = p.Zone; user.NotifyEmail = p.NotifyEmail;
         Check(await users.UpdateAsync(user));
     }
     public Task<List<DeviceInfo>> Devices(CancellationToken ct) => db.Sessions.Where(x => x.UserId == actor.User && !x.Revoked && x.Until > Now)
         .OrderByDescending(x => x.Created).Take(100).Select(x => new DeviceInfo(x.Id, x.Device, x.Created, x.Until, x.Id == actor.Session)).ToListAsync(ct);
-    public Task<List<SecurityEvent>> History(CancellationToken ct) => db.Audits.Where(x => x.UserId == actor.User).OrderByDescending(x => x.At)
+    public Task<List<SecurityEvent>> History(CancellationToken ct) => db.Audits.Where(x => x.UserId == actor.User && !x.Action.StartsWith("shared.")).OrderByDescending(x => x.At)
         .Take(100).Select(x => new SecurityEvent(x.Action, x.At)).ToListAsync(ct);
 
     public async Task<string[]> Security(string action, Credentials data, CancellationToken ct)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var user = await Current(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (user.Suspended || user.ErasureRequested || !await db.Sessions.AnyAsync(s => s.Id == actor.Session && s.UserId == user.Id && !s.Revoked && s.Until > Now, ct)) throw Denied();
         if (!await users.CheckPasswordAsync(user, TextPassword(data.Password)) || !await SecondFactor(user, data.Code)) throw Denied();
         string[] codes = [];
         switch (action)
@@ -127,6 +133,12 @@ internal sealed partial class Accounts
                 Require(!user.TwoFactorEnabled && data.Code != null && await users.VerifyTwoFactorTokenAsync(user, TokenOptions.DefaultAuthenticatorProvider, data.Code));
                 Check(await users.SetTwoFactorEnabledAsync(user, true));
                 codes = (await users.GenerateNewTwoFactorRecoveryCodesAsync(user, 10))!.ToArray();
+                break;
+            case "disable":
+                Require(user.TwoFactorEnabled);
+                Check(await users.SetTwoFactorEnabledAsync(user, false));
+                Check(await users.ResetAuthenticatorKeyAsync(user));
+                _ = await users.GenerateNewTwoFactorRecoveryCodesAsync(user, 0);
                 break;
             case "codes":
                 Require(user.TwoFactorEnabled);

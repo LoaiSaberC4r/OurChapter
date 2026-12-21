@@ -15,22 +15,6 @@ public abstract class Recoverable : Versioned, ITenant
         Advance(version); Deleted = null;
     }
 }
-public sealed class Category : Versioned, ITenant
-{
-    private Category() { }
-    public Guid SpaceId { get; private set; }
-    public string Name { get; private set; } = "";
-    public string? Arabic { get; private set; }
-    public Guid? Image { get; private set; }
-    public int Position { get; private set; }
-    public bool Hidden { get; private set; }
-    public static Category Create(Guid space, string name, string? arabic, Guid? image, int position)
-        => new() { SpaceId = space, Name = Rule.Text(name, 120), Arabic = arabic, Image = image, Position = position };
-    public void Edit(int version, string name, Guid? image, int position, bool hidden)
-    {
-        Advance(version); Name = Rule.Text(name, 120); Arabic = null; Image = image; Position = position; Hidden = hidden;
-    }
-}
 public sealed record MemoryContent(string Title, DateOnly Date, Guid[] Photos, Guid[] Categories, Guid? Primary = null,
     string? Description = null, string? Location = null, string[]? Tags = null, Guid[]? Extras = null, string[]? Links = null)
 {
@@ -38,7 +22,7 @@ public sealed record MemoryContent(string Title, DateOnly Date, Guid[] Photos, G
     {
         Rule.Text(Title, 200);
         Rule.Require(Date != default, "date.required");
-        Rule.Require(Photos is { Length: > 0 and <= 500 } && !Photos.Contains(Guid.Empty) && Photos.Distinct().Count() == Photos.Length, "photos.invalid");
+        Rule.Require(Photos is { Length: > 0 and <= 100 } && !Photos.Contains(Guid.Empty) && Photos.Distinct().Count() == Photos.Length, "photos.invalid");
         Rule.Require(Categories is { Length: > 0 and <= 100 } && !Categories.Contains(Guid.Empty) && Categories.Distinct().Count() == Categories.Length, "categories.invalid");
         var selected = Primary ?? (Photos!.Length == 1 ? Photos[0] : Guid.Empty);
         Rule.Require(Photos!.Contains(selected), "primary.invalid");
@@ -51,6 +35,24 @@ public sealed record MemoryContent(string Title, DateOnly Date, Guid[] Photos, G
 public sealed class Memory : Recoverable
 {
     private Memory() { }
+    public Guid? Creator { get; private set; }
+    public Guid? LastEditor { get; private set; }
+    public DateTimeOffset? Created { get; private set; }
+    public DateTimeOffset? Updated { get; private set; }
+    public void Record(Guid actor, DateTimeOffset now, bool created = false)
+    {
+        if (created) { Creator = actor; Created = now; }
+        Updated = now; LastEditor = actor;
+    }
+    public void Detach(Guid category, Guid? replacement, Guid user, DateTimeOffset now)
+    {
+        if (categories.All(c => c.CategoryId != category)) return;
+        Rule.Require(categories.Count > 1 || replacement.HasValue && replacement != category, "categories.replacement", 409);
+        categories.RemoveAll(c => c.CategoryId == category);
+        if (categories.Count == 0) categories.Add(new(SpaceId, Id, replacement!.Value));
+        Record(user, now);
+        Version++;
+    }
     public string Title { get; private set; } = "";
     public DateOnly Date { get; private set; }
     public Guid Primary { get; private set; }
@@ -83,7 +85,8 @@ public sealed class Memory : Recoverable
         photos.RemoveAll(x => !data.Photos.Contains(x.AssetId));
         foreach (var id in data.Categories.Except(categories.Select(x => x.CategoryId)).ToArray()) categories.Add(new(SpaceId, Id, id));
         foreach (var id in data.Photos.Except(photos.Select(x => x.AssetId)).ToArray()) photos.Add(new(SpaceId, Id, id));
+        foreach (var photo in photos) photo.Position = Array.IndexOf(data.Photos, photo.AssetId);
     }
 }
-public sealed record MemoryPhoto(Guid SpaceId, Guid MemoryId, Guid AssetId) : ITenant;
+public sealed record MemoryPhoto(Guid SpaceId, Guid MemoryId, Guid AssetId) : ITenant { public int Position { get; internal set; } }
 public sealed record MemoryCategory(Guid SpaceId, Guid MemoryId, Guid CategoryId) : ITenant;

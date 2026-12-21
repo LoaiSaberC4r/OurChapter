@@ -16,7 +16,9 @@ services:
     volumes:
       - sqlserver-data:/var/opt/mssql
   scanner:
-    image: clamav/clamav:1.5.4
+    build:
+      context: .
+      dockerfile: deploy/Scanner.Dockerfile
     volumes:
       - signatures:/var/lib/clamav
   api:

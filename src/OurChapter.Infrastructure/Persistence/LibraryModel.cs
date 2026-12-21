@@ -18,6 +18,8 @@ public sealed partial class OurChapterDbContext
         b.Entity<CatalogItem>().ToTable("Catalog", "administration");
         var asset = b.Entity<Asset>();
         asset.ToTable("Assets", "media");
+        asset.Property(x => x.Digest).HasMaxLength(64);
+        asset.HasIndex(x => new { x.SpaceId, x.Digest, x.Voice }).HasFilter("[Scope] = N'shared' AND [Digest] IS NOT NULL AND [Deleted] IS NULL");
         asset.Property(x => x.Kind).HasMaxLength(20);
         asset.HasIndex(x => new { x.SpaceId, x.Id, x.Kind }).IsUnique().HasFilter(null);
         asset.HasOne<Account>().WithMany().HasForeignKey(x => x.UserId);
@@ -37,7 +39,10 @@ public sealed partial class OurChapterDbContext
         memory.Property<string>("PhotoKind").HasMaxLength(20).HasComputedColumnSql("CONVERT(nvarchar(20),N'photo')", stored: true);
         b.Entity<MemoryPhoto>().Property<string>("PhotoKind").HasMaxLength(20).HasComputedColumnSql("CONVERT(nvarchar(20),N'photo')", stored: true);
         memory.Property(x => x.Title).HasMaxLength(200);
-        memory.HasIndex(x => new { x.SpaceId, x.Deleted, x.Date });
+        memory.HasIndex(x => new { x.SpaceId, x.Deleted, x.Date, x.Id })
+            .IncludeProperties(x => new { x.Title, x.Primary, x.Location, x.Version });
+        memory.HasIndex(x => new { x.SpaceId, x.Creator, x.Date });
+        b.Entity<MemoryCategory>().HasIndex(x => new { x.SpaceId, x.CategoryId, x.MemoryId });
         memory.HasOne<Space>().WithMany().HasForeignKey(x => x.SpaceId);
         memory.HasOne<Asset>().WithMany().HasForeignKey(x => x.Primary);
         b.Entity<MemoryPhoto>().ToTable("Photos", "memories").HasKey(x => new { x.MemoryId, x.AssetId });
