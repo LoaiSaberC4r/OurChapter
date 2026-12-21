@@ -15,7 +15,7 @@
   },
   "primaryOutputs": [
     { "path": "OurChapter.sln" },
-    { "path": "src/OurChapter/OurChapter.Api/OurChapter.Api.csproj" }
+    { "path": "src/OurChapter.Api/OurChapter.Api.csproj" }
   ],
   "sources": [
     {

@@ -1,59 +1,48 @@
-# OurChapter technical foundation
+# OurChapter backend
 
-OurChapter is a private collaborative couple memory platform. The Phase 0 solution contains a domain-neutral .NET 10 and C# 14 foundation for future product development.
+OurChapter is a private memory library and book studio for two partners. This repository contains a .NET 10 modular monolith, a separate durable worker, and automated tests. The backend is under development. Review the [implementation report](docs/development/Implementation-Progress.md) before using it with personal data.
 
-## Solution layout
+## Start locally
 
-| Location | Purpose |
-| --- | --- |
-| `OurChapter.sln` | Product layers, reusable projects, and OurChapter unit, integration, and architecture tests |
-| `BuildingBlock.sln` | Standalone reusable projects and their test suite |
-| `src/OurChapter` | Product Domain, Application, Infrastructure, SQL Server persistence, and API composition root |
-| `src/BuildingBlock` | Reusable CQRS and validation, results, specifications, persistence, transactions, auditing, soft delete, concurrency, caching, API middleware, logging, localization, and email delivery |
-| `tests` | Product technical foundation, outbox integration, and dependency boundary checks |
-
-Package versions are managed centrally in `Directory.Packages.props`. The SDK and local EF tool are selected by `global.json` and `.config/dotnet-tools.json`.
-
-## Local configuration
-
-Use a .NET 10 SDK and SQL Server. The checked-in connection uses Windows LocalDB with the logical database name `OurChapterDb`. Override it with `ConnectionStrings__Database` in the environment, `ConnectionStrings:Database` in development User Secrets for `OurChapter.Api`, or an ignored local `.env` file where supported. Use `.env.example` as the starting point for local settings. Supply passwords and connection credentials through local configuration or environment variables.
-
-The optional Compose file provides SQL Server for local use. Set `MSSQL_SA_PASSWORD` in the local environment before starting that service and configure the application connection separately.
-
-`DatabaseInitialization:ApplyMigrationsOnStartup` and `EmailOutbox:Enabled` are disabled in the shipped API settings. The generic outbox is the only application table in the initial migration. `QueueAsync` stages an email in the caller's context. The caller owns the commit or rollback and can persist the message in the same transaction as other changes. The worker uses the SMTP abstraction after commit and retains the existing claim, retry, and idempotency behavior.
-
-## Build and test
-
-Run from the solution directory.
+Use a .NET 10 SDK, SQL Server, Docker with Linux containers, and PowerShell 7. The SDK and EF CLI are pinned in global.json and dotnet-tools.json. From the root, run the following in a fresh shell for a disposable local database.
 
 ```powershell
-dotnet --info
 dotnet tool restore
-dotnet restore OurChapter.sln
-dotnet build OurChapter.sln --configuration Release --no-restore
-dotnet test OurChapter.sln --configuration Release --no-build
-
-dotnet restore BuildingBlock.sln
-dotnet build BuildingBlock.sln --configuration Release --no-restore
-dotnet test BuildingBlock.sln --configuration Release --no-build
+dotnet restore
+dotnet build -c Release --no-restore
+$env:MSSQL_SA_PASSWORD = [guid]::NewGuid().ToString("N") + 'zA3!'
+$env:OC_SIGNING_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
+docker compose up -d sqlserver scanner
+$env:ConnectionStrings__Database = "Server=localhost,14333;Database=OurChapterDev;User Id=sa;Password=$env:MSSQL_SA_PASSWORD;Encrypt=Optional"
+# Wait for SQL Server to accept connections before applying migrations.
+dotnet tool run dotnet-ef database update --project src/OurChapter.Infrastructure --configuration Release --no-build
+docker compose up -d --build api worker
+Invoke-RestMethod http://localhost:5188/health/ready
 ```
 
-The BuildingBlock SQL Server integration category uses Docker and Testcontainers by default. For a dedicated test instance, set `BUILDINGBLOCK_SQLSERVER_CONNECTION_STRING` and `BUILDINGBLOCK_SQLSERVER_ALLOW_DATABASE_CREATE=true`. The fixture creates and removes an isolated database on that instance.
+Keep the two generated values in a private secret store if reusing the volumes. Generating a new password does not change an existing SQL volume. Compose binds HTTP and SQL to loopback. SQL authentication as sa and optional encryption are for this isolated development setup only. Use managed credentials, encrypted connections and HTTPS in any shared environment. No host applies migrations on startup.
 
-## Database and API
+The worker requires STARTTLS SMTP for account delivery. Set the SMTP variables and EMAIL_ENABLED in an ignored .env before launching it. Verification cannot be bypassed. An operator must grant a verified account the catalog.manage permission and publish at least one approved category before space creation. See [configuration and tests](docs/development/Runbook.md). Automated integration tests exercise the workflows without delivering mail.
 
-For local verification, point `ConnectionStrings__Database` at a fresh disposable SQL Server database before applying migrations.
+## Project map
 
-```powershell
-$apiProject = 'src/OurChapter/OurChapter.Api'
-$sqlProject = 'src/OurChapter/OurChapter.Infrastructure.EntityFrameworkCore.SqlServer'
-$efOptions = @('--project', $sqlProject, '--startup-project', $apiProject,
-    '--context', 'OurChapterDbContext', '--configuration', 'Release', '--no-build')
+| Project | Responsibility |
+|---|---|
+| src/OurChapter.Domain | Invariants, aggregates, calendar dates, canvas and lifecycle transitions |
+| src/OurChapter.Application | Use cases, validators, query projections, authorization and service contracts |
+| src/OurChapter.Infrastructure | EF Core, SQL Server migrations, Identity, private objects, notifications and export processing |
+| src/OurChapter.Api | REST v1, authentication, authorization, SignalR, OpenAPI and health |
+| src/OurChapter.Worker | Leased jobs, delivery and housekeeping |
+| tests/OurChapter.* | Domain, application, architecture and integration suites |
 
-dotnet tool run dotnet-ef migrations list --no-connect @efOptions
-dotnet tool run dotnet-ef migrations has-pending-model-changes @efOptions
-dotnet tool run dotnet-ef database update @efOptions
-dotnet run --project $apiProject --configuration Release --no-build
-```
+OurChapter.sln is the product solution. The original reusable library and its separate solution remain in src/BuildingBlock. They are outside the product build and runtime.
 
-Use the address printed by the API. `/health` checks SQL Server connectivity. OpenAPI is available at `/swagger/v1/swagger.json` with a browser UI at `/swagger`.
+## References
+
+- [System design and domain model](docs/architecture/System.md)
+- [Architecture decisions](docs/adr/001-Backend.md)
+- [Database and migrations](docs/database/Schema.md)
+- [API reference](docs/api/README.md) and [OpenAPI JSON](docs/api/openapi-v1.json)
+- [Security and restore precautions](docs/architecture/Security.md)
+- [Missing requirements and decisions](docs/business/Decisions.md)
+- [Traceability and validation](docs/development/Implementation-Progress.md)

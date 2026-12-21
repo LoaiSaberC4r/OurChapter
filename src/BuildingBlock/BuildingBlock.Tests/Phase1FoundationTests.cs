@@ -6,14 +6,14 @@ namespace BuildingBlock.Tests;
 public sealed class Phase1FoundationTests
 {
     [Fact]
-    public void Global_json_pins_a_stable_dotnet10_feature_band_to_patch_roll_forward()
+    public void Global_json_selects_latest_stable_feature_band_within_dotnet10()
     {
         var root = FindRepositoryRoot();
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "global.json")));
         var sdk = document.RootElement.GetProperty("sdk");
 
         Assert.Matches(@"^10\.0\.\d{3}$", sdk.GetProperty("version").GetString()!);
-        Assert.Equal("latestPatch", sdk.GetProperty("rollForward").GetString());
+        Assert.Equal("latestFeature", sdk.GetProperty("rollForward").GetString());
         Assert.False(sdk.GetProperty("allowPrerelease").GetBoolean());
     }
 
@@ -172,7 +172,7 @@ public sealed class Phase1FoundationTests
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "BuildingBlock.sln")))
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Directory.Build.props")))
         {
             directory = directory.Parent;
         }

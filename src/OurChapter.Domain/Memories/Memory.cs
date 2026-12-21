@@ -1,0 +1,89 @@
+namespace OurChapter.Domain;
+
+public abstract class Recoverable : Versioned, ITenant
+{
+    public Guid SpaceId { get; protected init; }
+    public DateTimeOffset? Deleted { get; private set; }
+    public void Delete(int version, DateTimeOffset now)
+    {
+        Rule.Require(Deleted == null);
+        Advance(version); Deleted = now;
+    }
+    public void Restore(int version, DateTimeOffset now)
+    {
+        Rule.Require(Deleted > now.AddDays(-30), "recovery.expired", 409);
+        Advance(version); Deleted = null;
+    }
+}
+public sealed class Category : Versioned, ITenant
+{
+    private Category() { }
+    public Guid SpaceId { get; private set; }
+    public string Name { get; private set; } = "";
+    public string? Arabic { get; private set; }
+    public Guid? Image { get; private set; }
+    public int Position { get; private set; }
+    public bool Hidden { get; private set; }
+    public static Category Create(Guid space, string name, string? arabic, Guid? image, int position)
+        => new() { SpaceId = space, Name = Rule.Text(name, 120), Arabic = arabic, Image = image, Position = position };
+    public void Edit(int version, string name, Guid? image, int position, bool hidden)
+    {
+        Advance(version); Name = Rule.Text(name, 120); Arabic = null; Image = image; Position = position; Hidden = hidden;
+    }
+}
+public sealed record MemoryContent(string Title, DateOnly Date, Guid[] Photos, Guid[] Categories, Guid? Primary = null,
+    string? Description = null, string? Location = null, string[]? Tags = null, Guid[]? Extras = null, string[]? Links = null)
+{
+    public Guid Validate()
+    {
+        Rule.Text(Title, 200);
+        Rule.Require(Date != default, "date.required");
+        Rule.Require(Photos is { Length: > 0 and <= 500 } && !Photos.Contains(Guid.Empty) && Photos.Distinct().Count() == Photos.Length, "photos.invalid");
+        Rule.Require(Categories is { Length: > 0 and <= 100 } && !Categories.Contains(Guid.Empty) && Categories.Distinct().Count() == Categories.Length, "categories.invalid");
+        var selected = Primary ?? (Photos!.Length == 1 ? Photos[0] : Guid.Empty);
+        Rule.Require(Photos!.Contains(selected), "primary.invalid");
+        Rule.Require((Tags?.Length ?? 0) <= 100 && (Tags ?? []).All(t => !string.IsNullOrWhiteSpace(t) && t.Length <= 100));
+        Rule.Require((Links?.Length ?? 0) <= 100 && (Links ?? []).All(x => Uri.TryCreate(x, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == ""));
+        Rule.Require((Extras?.Length ?? 0) <= 100 && (Description?.Length ?? 0) <= 20000 && (Location?.Length ?? 0) <= 500);
+        return selected;
+    }
+}
+public sealed class Memory : Recoverable
+{
+    private Memory() { }
+    public string Title { get; private set; } = "";
+    public DateOnly Date { get; private set; }
+    public Guid Primary { get; private set; }
+    public string? Description { get; private set; }
+    public string? Location { get; private set; }
+    public string[] Tags { get; private set; } = [];
+    public string[] Links { get; private set; } = [];
+    public Guid[] Extras { get; private set; } = [];
+    private readonly List<MemoryCategory> categories = [];
+    private readonly List<MemoryPhoto> photos = [];
+    public IReadOnlyList<MemoryCategory> Categories => categories;
+    public IReadOnlyList<MemoryPhoto> Photos => photos;
+    public static Memory Create(Guid space, MemoryContent data)
+    {
+        var memory = new Memory { SpaceId = space };
+        memory.Apply(data);
+        return memory;
+    }
+    public void Edit(int version, MemoryContent data)
+    {
+        Rule.Require(Deleted == null);
+        Expect(version); Apply(data); Version++;
+    }
+    private void Apply(MemoryContent data)
+    {
+        Primary = data.Validate();
+        Date = data.Date; Title = data.Title.Trim(); Description = data.Description; Location = data.Location;
+        Tags = data.Tags ?? []; Links = data.Links ?? []; Extras = data.Extras ?? [];
+        categories.RemoveAll(x => !data.Categories.Contains(x.CategoryId));
+        photos.RemoveAll(x => !data.Photos.Contains(x.AssetId));
+        foreach (var id in data.Categories.Except(categories.Select(x => x.CategoryId)).ToArray()) categories.Add(new(SpaceId, Id, id));
+        foreach (var id in data.Photos.Except(photos.Select(x => x.AssetId)).ToArray()) photos.Add(new(SpaceId, Id, id));
+    }
+}
+public sealed record MemoryPhoto(Guid SpaceId, Guid MemoryId, Guid AssetId) : ITenant;
+public sealed record MemoryCategory(Guid SpaceId, Guid MemoryId, Guid CategoryId) : ITenant;

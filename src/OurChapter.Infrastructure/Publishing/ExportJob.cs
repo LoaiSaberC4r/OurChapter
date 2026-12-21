@@ -1,0 +1,118 @@
+using System.IO.Compression;
+using System.Text.Json;
+using OurChapter.Application.Publishing;
+using OurChapter.Infrastructure.Media;
+using QRCoder;
+using Publisher = OurChapter.Application.Publishing.Publishing;
+namespace OurChapter.Infrastructure.Publishing;
+
+internal sealed class Encoder(IConfiguration config) : IQrEncoder
+{
+    public Stream Encode(Guid id, int scale)
+    {
+        var root = new Uri(config["PublicOrigin"] ?? throw new InvalidOperationException("Set PublicOrigin"));
+        Require(root.Scheme == "https" && root.UserInfo.Length == 0);
+        var address = new Uri(root, "/api/v1/qr/" + id);
+        using var data = QRCodeGenerator.GenerateQrCode(address.AbsoluteUri, QRCodeGenerator.ECCLevel.Q);
+        using var png = new PngByteQRCode(data);
+        return new MemoryStream(png.GetGraphic(scale), false);
+    }
+}
+public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor, TimeProvider clock, PrivateStorage files, PrintRenderer renderer) : IJobHandler
+{
+    public string Kind => "export";
+    private async Task<bool> Allowed(Publication item, CancellationToken ct) =>
+        item.Until > clock.GetUtcNow() && await access.Bind(item.UserId, item.Session, ct) &&
+        (item.SpaceId == null || actor.Tenant == item.SpaceId) && await Publisher.Available(db, item.SpaceId, item.Kind, item.Target, ct);
+    public async Task Run(Job job, CancellationToken ct)
+    {
+        var item = Found(await db.Publications.SingleOrDefaultAsync(x => x.Id == job.Target && x.UserId == job.UserId && x.SpaceId == job.SpaceId, ct));
+        if (item.State != "queued") return;
+        if (!await Allowed(item, ct)) { item.Revoke(); return; }
+        var temp = Guid.NewGuid();
+        var ext = item.Kind == "pdf" ? "pdf" : "zip";
+        try
+        {
+            string? warning = null;
+            if (ext == "pdf")
+            {
+                var json = await db.Revisions.Where(x => x.BookId == item.Target && x.Number == item.Revision && x.SpaceId == item.SpaceId)
+                    .Select(x => x.Snapshot).SingleAsync(ct);
+                var options = JsonSerializer.Deserialize<PrintSettings>(item.Options)!;
+                warning = await renderer.Render(Design.Parse(json), options, files.FilePath(temp, "tmp"), ct);
+            }
+            else await Package(item, temp, ct);
+            if (!await Allowed(item, ct)) { item.Revoke(); return; }
+            File.Move(files.FilePath(temp, "tmp"), files.FilePath(item.Id, ext), true);
+            item.Complete(warning);
+        }
+        finally { files.Remove(temp, "tmp"); }
+    }
+
+    private async Task Package(Publication item, Guid temp, CancellationToken ct)
+    {
+        await using var output = files.Create(temp, "tmp");
+        await using var zip = new ZipArchive(output, ZipArchiveMode.Create, true);
+        async Task Write<T>(string name, T data)
+        {
+            await using var entry = await zip.CreateEntry(name + ".json").OpenAsync(ct);
+            await JsonSerializer.SerializeAsync(entry, data, cancellationToken: ct);
+        }
+        var ids = new HashSet<Guid>();
+        var personal = item.Kind == "personal";
+        if (personal)
+        {
+            await Write("profile", await db.Users.Where(x => x.Id == actor.User).Select(x => new { x.Id, x.Email, x.DisplayName, x.Zone, x.Language, x.NotifyEmail }).SingleAsync(ct));
+            await Write("security", db.Audits.Where(x => x.UserId == actor.User).Select(x => new { x.Action, x.At }).AsAsyncEnumerable());
+        }
+        else
+        {
+            var memories = db.Memories.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null);
+            if (item.Kind == "memory") memories = memories.Where(x => x.Id == item.Target);
+            if (item.Kind == "category") memories = memories.Where(x => x.Categories.Any(c => c.CategoryId == item.Target));
+            var categoryIds = new HashSet<Guid>();
+            await foreach (var x in memories.Include(x => x.Photos).Include(x => x.Categories).AsSplitQuery().AsAsyncEnumerable().WithCancellation(ct))
+            {
+                ids.UnionWith(x.Photos.Select(p => p.AssetId)); ids.UnionWith(x.Extras);
+                categoryIds.UnionWith(x.Categories.Select(c => c.CategoryId));
+                await Write("memories/" + x.Id, new
+                {
+                    x.Id,
+                    x.Title,
+                    x.Date,
+                    x.Primary,
+                    x.Location,
+                    x.Description,
+                    x.Tags,
+                    x.Links,
+                    x.Extras,
+                    Photos = x.Photos.Select(p => p.AssetId),
+                    Categories = x.Categories.Select(c => c.CategoryId)
+                });
+            }
+            if (item.Kind == "category") categoryIds.Add(item.Target!.Value);
+            var categories = db.Categories.AsNoTracking().Where(x => x.SpaceId == actor.Space);
+            if (item.Kind != "world") categories = categories.Where(x => categoryIds.Contains(x.Id));
+            await Write("categories", categories.Select(x => new { x.Id, x.Name, x.Arabic, x.Position }).AsAsyncEnumerable());
+            if (item.Kind == "world")
+            {
+                await foreach (var book in db.Books.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null).AsAsyncEnumerable().WithCancellation(ct))
+                    await Write("books/" + book.Id, Design.Parse(book.Snapshot));
+            }
+        }
+        var assets = db.Assets.AsNoTracking().Where(x => x.State == "ready" && x.Deleted == null);
+        assets = personal ? assets.Where(x => x.UserId == actor.User && x.Scope == "personal") :
+            assets.Where(x => x.SpaceId == item.SpaceId && x.Scope == "shared");
+        if (item.Kind is "memory" or "category") assets = assets.Where(x => ids.Contains(x.Id));
+        var manifest = new List<object>();
+        await foreach (var asset in assets.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            var path = "originals/" + asset.Id;
+            await using var src = files.Read(asset.Id, "original");
+            await using var dst = await zip.CreateEntry(path, CompressionLevel.NoCompression).OpenAsync(ct);
+            await src.CopyToAsync(dst, ct);
+            manifest.Add(new { asset.Id, path, asset.Mime, asset.Size });
+        }
+        await Write("manifest", new { schema = 1, item.Kind, item.Target, originals = manifest, created = clock.GetUtcNow() });
+    }
+}

@@ -1,0 +1,20 @@
+namespace OurChapter.Domain;
+
+public sealed class CatalogItem : Versioned
+{
+    private CatalogItem() { }
+    public string Kind { get; private set; } = "";
+    public string English { get; private set; } = "";
+    public string Arabic { get; private set; } = "";
+    public string? Definition { get; private set; }
+    public bool Published { get; private set; }
+    public static CatalogItem Create(string kind, string english, string arabic, string? definition)
+    {
+        Rule.Require(kind is "category" or "template" or "theme" or "font" or "sticker" or "frame" or "decoration" or "background" or "setting");
+        return new CatalogItem { Kind = kind, English = Rule.Text(english, 200), Arabic = Rule.Text(arabic, 200), Definition = definition, Published = true };
+    }
+    public void Update(int version, string english, string arabic, string? definition, bool published)
+    {
+        Advance(version); English = Rule.Text(english, 200); Arabic = Rule.Text(arabic, 200); Definition = definition; Published = published;
+    }
+}

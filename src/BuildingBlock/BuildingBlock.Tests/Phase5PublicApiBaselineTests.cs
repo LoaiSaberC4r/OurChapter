@@ -56,7 +56,7 @@ public sealed class Phase5PublicApiBaselineTests
 
     private static string[] ReadBaseline(string projectName, string state)
     {
-        var path = Path.Combine(FindRepositoryRoot(), projectName, $"PublicAPI.{state}.txt");
+        var path = Path.Combine(FindRepositoryRoot(), "src", "BuildingBlock", projectName, $"PublicAPI.{state}.txt");
 
         return File.ReadAllLines(path)
             .Select(line => line.Trim())
@@ -80,7 +80,7 @@ public sealed class Phase5PublicApiBaselineTests
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "BuildingBlock.sln")))
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Directory.Build.props")))
         {
             directory = directory.Parent;
         }

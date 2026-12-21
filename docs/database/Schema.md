@@ -1,0 +1,27 @@
+# SQL Server persistence
+
+One OurChapterDbContext uses SQL Server with Identity and explicit per-module configuration. Migration files and the model snapshot are under src/OurChapter.Infrastructure/Persistence/Migrations. The original dbo email table is preserved.
+
+| Migration | Scope |
+|---|---|
+| 20260819161434 InitialTechnicalFoundation | Original dbo.EmailOutboxMessages and lease indexes |
+| 20261221135335 IdentityAndJobs | identity accounts, sessions, refresh digests, challenges, governance audit, couple spaces and slots, system jobs |
+| 20261221140016 Library | couple invitations, administration catalog, media assets and chunks, memories and tenant-aware associations |
+| 20261221143456 Books | books, revisions, version numbers and operation IDs |
+| 20261221143832 PublishingAndJourney | publishing exports and QR references, capsules, collaboration interactions, notification inbox |
+| 20261221144029 Governance | recoverable deletions, approvals, privacy cases |
+| 20261221144339 TenantPhotos | SQL-only composite FKs for tenant and photo type on primary and associated photos |
+| 20261221144900 PushConsent | protected per-user push subscriptions |
+
+TenantPhotos narrows the asset kind to 20 characters. The known values are photo, video, audio and attachment. Review out-of-band data before any existing database upgrade. Two manually authored foreign keys use a stored computed discriminator and unique index because a personal asset has a nullable tenant and EF alternate keys cannot represent it. Keep these constraints during future schema changes.
+
+Unique normalized email, member user key, checked slots 1 and 2, filtered pending invitations, unique refresh digests, memory join keys, favorite uniqueness, revision and operation keys, approvals and job identity are enforced in SQL. The aggregate ensures that a memory has at least one category and exactly one primary from its associated photos. These cross-row cardinalities require the application write path. Shared content has no database cascade delete.
+
+Generate a reviewable script before applying an upgrade. No production startup migration behavior is enabled.
+
+```powershell
+dotnet tool run dotnet-ef migrations list --project src/OurChapter.Infrastructure --configuration Release --no-build --no-connect
+dotnet tool run dotnet-ef migrations script --idempotent --project src/OurChapter.Infrastructure --configuration Release --no-build --output "$env:TEMP/ourchapter.sql"
+```
+
+Run database update only for a deliberately selected development database. Keep deployment migration privileges separate from the runtime account. Follow the security restore procedure before reconnecting a restored database.

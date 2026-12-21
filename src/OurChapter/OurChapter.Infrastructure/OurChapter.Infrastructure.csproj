@@ -1,7 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="../../BuildingBlock/BuildingBlock.Infrastructure/BuildingBlock.Infrastructure.csproj" />
-    <ProjectReference Include="../OurChapter.Application/OurChapter.Application.csproj" />
-    <ProjectReference Include="../OurChapter.Domain/OurChapter.Domain.csproj" />
-  </ItemGroup>
-</Project>

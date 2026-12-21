@@ -1,0 +1,106 @@
+using System.Text.Json;
+using OurChapter.Application.Library;
+namespace OurChapter.Application.Publishing;
+
+public sealed record OutputRequest(Guid Operation, string Kind, Guid? Target = null, PrintSettings? Print = null);
+public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null);
+public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning);
+public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6);
+public sealed record TargetInfo(Guid Id, string Kind);
+public interface IQrEncoder { Stream Encode(Guid id, int scale); }
+
+public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncoder qr, TimeProvider time) : ISlice
+{
+    public static async Task<bool> Available(IStore db, Guid? space, string kind, Guid? target, CancellationToken ct)
+    {
+        if (kind == "personal") return space == null && target == null;
+        if (space == null) return false;
+        return kind switch
+        {
+            "world" => target == null,
+            "category" => await db.Categories.AnyAsync(x => x.Id == target && x.SpaceId == space, ct),
+            "memory" => await db.Memories.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Deleted == null, ct),
+            "pdf" or "book" => await db.Books.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Deleted == null, ct),
+            "media" => await db.Assets.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Scope == "shared" && x.State == "ready" && x.Deleted == null, ct),
+            _ => false
+        };
+    }
+    public async Task<Receipt> Queue(OutputRequest data, CancellationToken ct)
+    {
+        Require(data.Kind is "personal" or "world" or "memory" or "category" or "pdf");
+        var scope = data.Kind == "personal" ? (Guid?)null : actor.Space;
+        Require(await Available(db, scope, data.Kind, data.Target, ct), "missing", 404);
+        var existing = await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Operation == data.Operation, ct);
+        if (existing != null)
+        {
+            Require(existing.Kind == data.Kind && existing.Target == data.Target && scope == existing.SpaceId, "conflict", 409);
+            return new(existing.Id);
+        }
+        var print = data.Print ?? new();
+        int? revision = null;
+        if (data.Kind == "pdf")
+        {
+            Require(print.Size is "A4" or "A5" or "square");
+            var book = await db.Books.SingleAsync(x => x.Id == data.Target && x.SpaceId == scope && x.Deleted == null, ct);
+            var pages = Design.Parse(book.Snapshot).Pages;
+            Require(pages.Length > 0 && (print.Pages == null || print.Pages.Length > 0 && print.Pages.Distinct().Count() == print.Pages.Length &&
+                print.Pages.All(id => pages.Any(p => p.Id == id))));
+            revision = await db.Revisions.Where(x => x.BookId == book.Id && x.SpaceId == scope).MaxAsync(x => x.Number, ct);
+        }
+        var item = Publication.Queue(actor.User, actor.Session, scope, data.Operation, data.Kind, data.Target, revision, JsonSerializer.Serialize(print), time.GetUtcNow());
+        db.Publications.Add(item);
+        db.Jobs.Add(new Job { UserId = actor.User, SpaceId = scope, Kind = "export", Target = item.Id, Due = time.GetUtcNow() });
+        await db.SaveChangesAsync(ct);
+        return new(item.Id);
+    }
+    private async Task<Publication> Get(Guid id, CancellationToken ct)
+    {
+        var item = Found(await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Id == id && (x.SpaceId == null || x.SpaceId == actor.Tenant), ct));
+        Require(await Available(db, item.SpaceId, item.Kind, item.Target, ct), "missing", 404);
+        return item;
+    }
+    public async Task<OutputInfo> Status(Guid id, CancellationToken ct)
+    {
+        var item = await Get(id, ct);
+        var state = item.Until <= time.GetUtcNow() ? "expired" : item.State;
+        if (state == "queued" && await db.Jobs.AnyAsync(x => x.Kind == "export" && x.Target == id && x.Failed, ct)) state = "failed";
+        return new(item.Id, item.Kind, state, item.Until, item.Warning);
+    }
+    public async Task Revoke(Guid id, CancellationToken ct)
+    {
+        (await Get(id, ct)).Revoke();
+        await db.SaveChangesAsync(ct);
+    }
+    public async Task<Download> Download(Guid id, CancellationToken ct)
+    {
+        var info = await Status(id, ct);
+        Require(info.State == "ready", "missing", 404);
+        var ext = info.Kind == "pdf" ? "pdf" : "zip";
+        return new(files.Read(id, ext), "application/" + ext, "OurChapter." + ext);
+    }
+    public async Task<Receipt> CreateQr(ReferenceRequest r, CancellationToken ct)
+    {
+        Require(r.Kind is "memory" or "book" or "media" && await Available(db, actor.Space, r.Kind, r.Target, ct), "missing", 404);
+        var item = QrReference.Create(actor.Space, r.Target, r.Kind, r.Scale);
+        db.Qr.Add(item);
+        await db.SaveChangesAsync(ct);
+        return new(item.Id);
+    }
+    private async Task<QrReference> Resolve(Guid id, CancellationToken ct)
+    {
+        var item = Found(await db.Qr.SingleOrDefaultAsync(x => x.SpaceId == actor.Space && x.Id == id && !x.Revoked, ct));
+        Require(await Available(db, actor.Space, item.Kind, item.Target, ct), "missing", 404);
+        return item;
+    }
+    public async Task<TargetInfo> Target(Guid id, CancellationToken ct)
+    {
+        var item = await Resolve(id, ct);
+        return new(item.Target, item.Kind);
+    }
+    public async Task<Download> Code(Guid id, CancellationToken ct) => new(qr.Encode(id, (await Resolve(id, ct)).Scale), "image/png");
+    public async Task RevokeQr(Guid id, CancellationToken ct)
+    {
+        (await Resolve(id, ct)).Revoke();
+        await db.SaveChangesAsync(ct);
+    }
+}

@@ -1,13 +1,58 @@
+name: ourchapter
+x-backend: &backend
+  ConnectionStrings__Database: "Server=sqlserver;Database=OurChapterDev;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set the local SQL password};Encrypt=Optional"
+  Storage__Root: /private
+  Keys__Path: /keys
+  DOTNET_ENVIRONMENT: Development
+  PublicOrigin: ${PUBLIC_ORIGIN:-https://localhost:7188}
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD before starting SQL Server}"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set the local SQL password}"
     ports:
-      - "1433:1433"
+      - "127.0.0.1:14333:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
-
+  scanner:
+    image: clamav/clamav:1.5.4
+    volumes:
+      - signatures:/var/lib/clamav
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Api.Dockerfile
+    environment:
+      <<: *backend
+      Security__SigningKey: "${OC_SIGNING_KEY:?Set a random base64 key}"
+    depends_on: [sqlserver]
+    ports:
+      - "127.0.0.1:5188:8080"
+    volumes:
+      - private:/private
+      - keys:/keys
+  worker:
+    build:
+      context: .
+      dockerfile: deploy/Worker.Dockerfile
+    depends_on: [sqlserver, scanner]
+    security_opt:
+      - seccomp=./deploy/playwright-seccomp.json
+    environment:
+      <<: *backend
+      Scanner__Host: scanner
+      EmailOutbox__Enabled: "${EMAIL_ENABLED:-false}"
+      Smtp__Host: "${SMTP_HOST:-}"
+      Smtp__From: "${SMTP_FROM:-}"
+      Smtp__Port: "${SMTP_PORT:-587}"
+      Smtp__User: "${SMTP_USER:-}"
+      Smtp__Password: "${SMTP_PASSWORD:-}"
+    volumes:
+      - private:/private
+      - keys:/keys
 volumes:
   sqlserver-data:
+  private:
+  keys:
+  signatures:
