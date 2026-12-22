@@ -27,6 +27,18 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             _ => false
         };
     }
+    // Resolve references in a single statement, including destinations that
+    // became unavailable after a book revision was saved.
+    public static IQueryable<QrReference> EligibleCodes(IStore db, Guid space, Guid[] codes) =>
+        db.Qr.Where(q => q.SpaceId == space && codes.Contains(q.Id) && !q.Revoked && (
+            q.Kind == "external" && q.Target == Guid.Empty ||
+            q.Kind == "gallery" && q.Target == space ||
+            q.Kind == "category" && db.Categories.Any(c => c.SpaceId == space && c.Id == q.Target && c.Deleted == null) ||
+            q.Kind == "memory" && db.Memories.Any(m => m.SpaceId == space && m.Id == q.Target && m.Deleted == null) ||
+            q.Kind == "book" && db.Books.Any(b => b.SpaceId == space && b.Id == q.Target && b.Deleted == null) ||
+            q.Kind == "media" && db.Assets.Any(a => a.SpaceId == space && a.Id == q.Target &&
+                a.Scope == "shared" && a.State == "ready" && a.Deleted == null)));
+
     public Task<Receipt> Queue(OutputRequest data, CancellationToken ct) => atomic.Run(() => QueueCore(data, ct), ct);
     internal async Task<Receipt> QueueCore(OutputRequest data, CancellationToken ct)
     {
@@ -98,9 +110,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
     }, ct);
     private async Task<QrReference> Resolve(Guid id, CancellationToken ct)
     {
-        var item = Found(await db.Qr.SingleOrDefaultAsync(x => x.SpaceId == actor.Space && x.Id == id && !x.Revoked, ct));
-        Require(await Available(db, actor.Space, item.Kind, item.Target, ct), "missing", 404);
-        return item;
+        return Found(await EligibleCodes(db, actor.Space, [id]).SingleOrDefaultAsync(ct));
     }
     public async Task<TargetInfo> Target(Guid id, CancellationToken ct)
     {

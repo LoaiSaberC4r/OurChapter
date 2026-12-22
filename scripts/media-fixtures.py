@@ -26,3 +26,12 @@ note.save(str(root / "note.docx"))
 with pymupdf.open() as pdf:
     pdf.new_page()
     pdf.save(root / "note.pdf")
+
+if "--large" in sys.argv[2:]:
+    from PIL import Image
+    photos = root / "print"
+    photos.mkdir()
+    for i in range(12):
+        size = (4608, 3456) if i == 0 else (3000, 2000)
+        noise = Image.effect_noise(size, 65 if i == 0 else 14)
+        noise.convert("RGB").save(photos / f"{i:02}.jpg", quality=95 if i == 0 else 80)

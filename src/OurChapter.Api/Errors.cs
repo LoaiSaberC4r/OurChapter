@@ -27,6 +27,7 @@ public static class Errors
             ["backup.retired"] = ("This backup has expired", "انتهت صلاحية هذه النسخة الاحتياطية"),
             ["backup.coverage"] = ("The log does not cover the requested instant", "لا يغطي السجل الوقت المطلوب"),
             ["backup.chain"] = ("Check the recovery model and transaction log chain", "تحقق من نموذج الاسترداد وتسلسل سجل المعاملات"),
+            ["text.mixedDirection"] = ("Review the reading order of mixed Arabic and English text", "راجع ترتيب قراءة النص المختلط بالعربية والإنجليزية"),
             ["text.overflow"] = ("Check the text box size", "تحقق من حجم مربع النص"),
             ["canvas.overlap"] = ("Check overlapping content", "تحقق من تداخل العناصر"),
             ["media.missing"] = ("This media is unavailable", "هذه الوسائط غير متاحة"),

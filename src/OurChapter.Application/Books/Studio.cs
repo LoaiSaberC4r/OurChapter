@@ -72,7 +72,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         _ = design.Snapshot();
         var codes = design.Pages.SelectMany(p => p.Elements).Select(e => e.Qr).OfType<Guid>().Distinct().ToArray();
         if (codes.Length != 0)
-            Require(await db.Qr.CountAsync(x => x.SpaceId == actor.Space && codes.Contains(x.Id) && !x.Revoked, ct) == codes.Length, "qr.invalid");
+            Require(await Publishing.Publishing.EligibleCodes(db, actor.Space, codes).CountAsync(ct) == codes.Length, "qr.invalid");
         var elements = design.Pages.SelectMany(p => p.Elements).Where(e => e.Media != null);
         foreach (var kind in new[] { "photo", "video", "audio" })
         {

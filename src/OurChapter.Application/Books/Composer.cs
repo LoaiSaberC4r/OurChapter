@@ -66,7 +66,18 @@ internal static class Composer
             var chapter = Chapter(memory);
             var first = true;
             var perPage = style switch { "compact" => 6, "photoFirst" => 1, "storyFirst" => 2, _ => photos[memory.Primary].Height > photos[memory.Primary].Width ? 2 : 4 };
-            if (style == "balanced" && photos[memory.Primary].Width < 1000) perPage = 4;
+            var primary = photos[memory.Primary];
+            var paper = size == "A5" ? 148 : 210;
+            var printScale = (double)paper / Math.Min(width, height);
+            var fittedDpi = 25.4 / printScale * Math.Max(primary.Width / (width - 80d), primary.Height / (height - 280d));
+            if (style == "balanced" && fittedDpi < 300) perPage = 4;
+            var description = memory.Description;
+            var point = style == "storyFirst" ? 23 : 18;
+            // Short stories can share the first photograph's page. Preserve
+            // longer descriptions intact on the following text-only pages.
+            var storyHeight = Math.Min(320, (height - 300) / 2);
+            var inline = style != "photoFirst" && !string.IsNullOrEmpty(description) &&
+                !Split(description, width - 80, storyHeight, point).Skip(1).Any();
             foreach (var group in ordered.Chunk(perPage))
             {
                 var elements = new List<Element>();
@@ -78,20 +89,27 @@ internal static class Composer
                     elements.Add(TextBox(memory.Date.ToString("O"), 185, 40, 16, "date"));
                 }
                 var top = first ? 240 : 40;
+                var bottom = height - 40;
+                if (first && inline)
+                {
+                    bottom -= storyHeight;
+                    elements.Add(TextBox(description!, bottom, storyHeight, point, "description"));
+                }
                 var cols = group.Length == 1 ? 1 : group.Length > 4 ? 3 : 2;
+                if (group.Length == 2 && bottom - top > width * .8 &&
+                    group.All(id => photos[id].Width > photos[id].Height)) cols = 1;
                 var rows = (group.Length + cols - 1) / cols;
                 var cellW = (width - 80) / cols;
-                var cellH = (height - top - 40) / rows;
+                var cellH = (bottom - top) / rows;
                 for (var i = 0; i < group.Length; i++)
                     elements.Add(new(Guid.NewGuid(), "photo", 40 + i % cols * cellW, top + i / cols * cellH,
                         cellW - 8, cellH - 8, 1, Media: group[i], SourceField: group[i] == memory.Primary ? "primary" : null));
                 yield return new(Guid.NewGuid(), width, height, elements.ToArray(), chapter, colors.Background, SourceMemory: memory.Id);
                 first = false;
             }
-            if (!string.IsNullOrEmpty(memory.Description))
+            if (!inline && !string.IsNullOrEmpty(description))
             {
-                var point = style == "storyFirst" ? 23 : 18;
-                var text = memory.Description;
+                var text = description;
                 foreach (var segment in Split(text, width - 80, height - 120, point))
                 {
                     yield return new(Guid.NewGuid(), width, height,
@@ -104,11 +122,15 @@ internal static class Composer
         if (original == null)
         {
             pages.Add(new(Guid.NewGuid(), width, height, [
-                TextBox(r.Title, 40, 200, 26),
+                TextBox(r.Title, 40, 200, Math.Clamp((int)Math.Sqrt((width - 80) * 90d / r.Title.Length), 12, 26)),
                 new(Guid.NewGuid(), "photo", 40, 260, width - 80, height - 390, 1, Media: cover),
                 TextBox($"{selected.Min(m => m.Date):yyyy-MM-dd} – {selected.Max(m => m.Date):yyyy-MM-dd}", height - 100, 60, 18)
             ], Background: colors.Background));
-            foreach (var memory in selected.OrderBy(Chapter, StringComparer.Ordinal))
+            // The selection is already in date or explicit manual order. A
+            // translated month label is not a chronological sort key.
+            IEnumerable<Memory> ordered = r.Group is "category" or "location"
+                ? selected.OrderBy(Chapter, StringComparer.Ordinal) : selected;
+            foreach (var memory in ordered)
                 foreach (var page in MakePages(memory))
                 {
                     Require(pages.Count < 500, "book.limit", 409);

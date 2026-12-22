@@ -132,15 +132,23 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
         foreach (var id in ids.Except(assets.Keys)) warnings.Add(new("media.missing", id));
         var (w, h) = design.Size switch { "A5" => (148, 210), "square" => (210, 210), _ => (210, 297) };
         if (design.Landscape) (w, h) = (h, w);
+        var idsQr = design.Pages.SelectMany(p => p.Elements).Select(e => e.Qr).OfType<Guid>().Distinct().ToArray();
+        var eligible = idsQr.Length == 0 ? new HashSet<Guid>() :
+            await Publishing.Publishing.EligibleCodes(db, actor.Space, idsQr).Select(q => q.Id).ToHashSetAsync(ct);
         foreach (var page in design.Pages)
         {
+            var scale = Math.Min((double)w / page.Width, (double)h / page.Height);
             foreach (var e in page.Elements)
             {
                 if (e.X < 0 || e.Y < 0 || e.X + e.Width > page.Width || e.Y + e.Height > page.Height)
                     warnings.Add(new("canvas.bounds", e.Id));
                 if (e.Kind == "placeholder") warnings.Add(new("media.missing", e.Id));
+                if (e.Qr is Guid qr && (!eligible.Contains(qr) || e.Print && e.Width * scale < 25))
+                    warnings.Add(new("qr.invalid", e.Id));
+                if (e.Text is { } value && value.Any(c => c is >= '\u0600' and <= '\u06ff') && value.Any(char.IsAsciiLetter))
+                    warnings.Add(new("text.mixedDirection", e.Id));
                 if (e.Kind == "photo" && assets.TryGetValue(e.Media!.Value, out var a) &&
-                    Math.Max(a.Width * page.Width / (e.Width * w), a.Height * page.Height / (e.Height * h)) * 25.4 < 300)
+                    Math.Max(a.Width / (e.Width * scale), a.Height / (e.Height * scale)) * 25.4 < 300)
                     warnings.Add(new("print.resolution", e.Id));
                 if (e.Kind == "text" && e.Text is string text && Composer.Split(text, e.Width, e.Height, e.FontSize).Skip(1).Any())
                     warnings.Add(new("text.overflow", e.Id));

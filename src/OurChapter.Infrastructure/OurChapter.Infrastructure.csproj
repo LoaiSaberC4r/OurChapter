@@ -11,6 +11,7 @@
     <PackageReference Include="MetadataExtractor" />
     <PackageReference Include="MailKit" />
     <PackageReference Include="QRCoder" />
+    <PackageReference Include="PdfPig" />
     <PackageReference Include="Serilog.AspNetCore" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="Microsoft.Playwright" />

@@ -41,7 +41,7 @@ public sealed partial class Flows
         {
             var memory = Memory.Create(space.Id, new MemoryContent($"ذكرى {i}", new DateOnly(2018, 1, 1).AddDays(i), [photo], [category],
                 Description: "Example", Location: $"City {i % 10}", Tags: ["sample"]));
-            memory.Record(profile.Id, DateTimeOffset.UtcNow, true);
+            memory.Record(profile.Id, sp.GetRequiredService<TimeProvider>().GetUtcNow(), true);
             db.Memories.Add(memory);
         }
         await db.SaveChangesAsync(Ct);
@@ -102,6 +102,53 @@ public sealed partial class Flows
         var timer = Stopwatch.StartNew();
         await ProcessJobs();
         results.Add("queue-drain-including-500-page-pdf-ms " + timer.ElapsedMilliseconds);
+        if (Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES") is string fixtures &&
+            Directory.Exists(Path.Combine(fixtures, "print")))
+        {
+            var photos = Directory.GetFiles(Path.Combine(fixtures, "print"), "*.jpg").Order().ToArray();
+            var uploads = photos.Select(f => new Upload("shared", "image/jpeg", new FileInfo(f).Length)).ToArray();
+            var url = Api + "media/uploads";
+            var batch = (await (await client.PostAsJsonAsync(url, uploads, Ct)).EnsureSuccessStatusCode()
+                .Content.ReadFromJsonAsync<UploadState[]>(Ct))!;
+            timer.Restart();
+            for (int i = 0; i < photos.Length; i++)
+            {
+                var bytes = await File.ReadAllBytesAsync(photos[i], Ct);
+                const int chunk = 4 * 1024 * 1024;
+                for (int offset = 0; offset < bytes.Length; offset += chunk)
+                {
+                    using var content = new ByteArrayContent(bytes, offset, Math.Min(chunk, bytes.Length - offset));
+                    (await client.PutAsync(url + "/" + batch[i].Id + "?offset=" + offset, content, Ct)).EnsureSuccessStatusCode();
+                }
+            }
+            await ProcessJobs();
+            results.Add($"photos {photos.Length} bytes {uploads.Sum(u => u.Size)} largest {uploads.Max(u => u.Size)} upload-scan-derivatives-ms {timer.ElapsedMilliseconds}");
+            var memories = new List<Guid>();
+            for (int i = 0; i < 24; i++)
+            {
+                var entry = Memory.Create(space.Id, new MemoryContent($"Album {i}", new DateOnly(2024, 1, i + 1),
+                    [batch[i % batch.Length].Id], [category]));
+                entry.Record(profile.Id, sp.GetRequiredService<TimeProvider>().GetUtcNow(), true);
+                db.Memories.Add(entry);
+                memories.Add(entry.Id);
+            }
+            await db.SaveChangesAsync(Ct);
+            const string generation = "books/generation/jobs";
+            timer.Restart();
+            var request = await Create(client, generation, new Application.Books.Generate(Guid.NewGuid(), "Photos",
+                "selectedMemories", memories.ToArray(), Styles: ["photoFirst"]));
+            await ProcessJobs();
+            var accepted = await Create(client, $"{generation}/{request.Id}/accept", new { Operation = Guid.NewGuid(), Index = 0 });
+            results.Add("album-generation-accept-ms " + timer.ElapsedMilliseconds);
+            timer.Restart();
+            var album = await Create(client, "exports", new OutputRequest(Guid.NewGuid(), "pdf", accepted.Id,
+                new PrintSettings(HighQuality: true, PageNumbers: true)));
+            await ProcessJobs();
+            var bytesPdf = await client.GetByteArrayAsync(Api + $"exports/{album.Id}/download", Ct);
+            using var printed = PdfDocument.Open(bytesPdf);
+            Assert.Equal(25, printed.GetPages().Count(page => page.NumberOfImages > 0));
+            results.Add($"album-pages {printed.NumberOfPages} pdf-bytes {bytesPdf.Length} export-download-inspect-ms {timer.ElapsedMilliseconds}");
+        }
         results.Add("process-peak-working-set-bytes " + Process.GetCurrentProcess().PeakWorkingSet64);
         await File.WriteAllLinesAsync(Path.Combine(root!, "load.log"), results, Ct);
         var data = await client.GetByteArrayAsync(Api + "exports/" + job.Id + "/download", Ct);
