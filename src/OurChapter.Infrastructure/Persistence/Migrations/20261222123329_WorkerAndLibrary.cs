@@ -433,7 +433,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     RETURN TRIM(@value);
                 END');
                 """);
-            migrationBuilder.Sql("""
+            // Idempotent scripts group conditional DDL and the backfill in one batch.
+            // Compile this fixed SQL only after the new columns and function exist.
+            const string backfill = """
                 UPDATE [system].Jobs SET MaxAttempts=5, Progress=CASE WHEN Done=1 THEN 100 ELSE 0 END;
                 UPDATE a SET SpaceId=s.Id, ResourceType=SUBSTRING(a.Action,41,CHARINDEX('.',a.Action+'.',41)-41)
                 FROM governance.Audit a JOIN couple.Spaces s
@@ -449,7 +451,8 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                 SELECT DISTINCT l.SpaceId,l.MemoryId,t.Id FROM #legacyTags l
                     JOIN memories.Tags t ON t.SpaceId=l.SpaceId AND t.Normalized=l.Normalized;
                 DROP TABLE #legacyTags;
-                """);
+                """;
+            migrationBuilder.Sql("EXEC sys.sp_executesql N'" + backfill.Replace("'", "''") + "';");
         }
 
         /// <inheritdoc />
