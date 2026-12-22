@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../OurChapter.Application/OurChapter.Application.csproj" />
+    <ProjectReference Include="../OurChapter.Infrastructure/OurChapter.Infrastructure.csproj" />
+
+  </ItemGroup>
+</Project>

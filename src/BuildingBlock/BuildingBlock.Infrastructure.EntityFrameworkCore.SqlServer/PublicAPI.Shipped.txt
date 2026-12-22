@@ -1,0 +1,6 @@
+# Reference signatures adapted from Wasla 612f924, excluding the Wasla-only result interface.
+BuildingBlock.Infrastructure.EntityFrameworkCore.SqlServer.SqlServerExceptionMappingServiceCollectionExtensions
+BuildingBlock.Infrastructure.EntityFrameworkCore.SqlServer.SqlServerExceptionMappingServiceCollectionExtensions.AddBuildingBlockSqlServerExceptionMapping(Microsoft.Extensions.DependencyInjection.IServiceCollection) -> Microsoft.Extensions.DependencyInjection.IServiceCollection
+BuildingBlock.Infrastructure.EntityFrameworkCore.SqlServer.SqlServerExceptionToErrorMapper
+BuildingBlock.Infrastructure.EntityFrameworkCore.SqlServer.SqlServerExceptionToErrorMapper.TryMap(System.Exception, out BuildingBlock.Domain.Results.Error&) -> System.Boolean
+BuildingBlock.Infrastructure.EntityFrameworkCore.SqlServer.SqlServerExceptionToErrorMapper.ctor() -> System.Void

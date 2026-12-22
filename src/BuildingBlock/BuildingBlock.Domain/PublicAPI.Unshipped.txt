@@ -1,0 +1,1 @@
+# Reference signatures adapted from Wasla 612f924, excluding the Wasla-only result interface.

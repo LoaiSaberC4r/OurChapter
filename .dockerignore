@@ -1,0 +1,12 @@
+.git
+.vs
+**/bin
+**/obj
+.env*
+logs
+TestResults
+src/BuildingBlock
+tests
+docs
+artifacts
+**/*.user

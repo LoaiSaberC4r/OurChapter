@@ -18,73 +18,73 @@
 						Version="12.1.1" />
 
 		<PackageVersion Include="MailKit"
-						Version="4.17.0" />
+						Version="5.1.1" />
 
 		<PackageVersion Include="MediatR"
 						Version="14.2.0" />
 
 		<PackageVersion Include="Microsoft.AspNetCore.TestHost"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Data.SqlClient"
 						Version="7.0.2" />
 
 		<PackageVersion Include="Microsoft.Data.Sqlite"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.EntityFrameworkCore"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.EntityFrameworkCore.Design"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.EntityFrameworkCore.Relational"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Configuration"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Configuration.Binder"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Configuration.FileExtensions"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Configuration.Json"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Logging.Abstractions"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions"
-						Version="10.0.10" />
+						Version="10.0.16" />
 
 		<PackageVersion Include="Microsoft.NET.Test.Sdk"
 						Version="18.8.1" />
 
 		<PackageVersion Include="Microsoft.OpenApi"
-						Version="2.11.0" />
+						Version="2.13.0" />
 
 		<PackageVersion Include="NetArchTest.Rules"
 						Version="1.3.2" />
@@ -117,13 +117,13 @@
 						Version="7.0.0" />
 
 		<PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3"
-						Version="2.1.12" />
+						Version="2.1.14" />
 
 		<PackageVersion Include="Swashbuckle.AspNetCore"
 						Version="10.2.3" />
 
 		<PackageVersion Include="Testcontainers.MsSql"
-						Version="4.13.0" />
+						Version="4.17.0" />
 
 		<PackageVersion Include="coverlet.collector"
 						Version="10.0.1" />
@@ -133,5 +133,17 @@
 
 		<PackageVersion Include="xunit.runner.visualstudio"
 						Version="3.1.5" />
-	</ItemGroup>
+	        <PackageVersion Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />
+        <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+        <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
+        <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+        <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+        <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.22.0" />
+        <PackageVersion Include="Microsoft.Playwright" Version="1.66.1" />
+        <PackageVersion Include="Otp.NET" Version="1.4.1" />
+        <PackageVersion Include="PdfPig" Version="0.1.16" />
+        <PackageVersion Include="Lib.Net.Http.WebPush" Version="3.3.1" />
+        <PackageVersion Include="SSH.NET" Version="2026.0.1" />
+        <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    </ItemGroup>
 </Project>

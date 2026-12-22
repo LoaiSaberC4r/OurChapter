@@ -1,31 +1,19 @@
-param(
-    [switch]$IncludeSqlServerIntegration
-)
-
+param([switch]$IncludeSqlServerIntegration)
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $PSScriptRoot
-Push-Location $root
+Push-Location (Split-Path -Parent $PSScriptRoot)
+function Invoke-DotnetChecked {
+    & dotnet @args
+    if ($LASTEXITCODE -ne 0) { throw "dotnet $($args[0]) failed" }
+}
 try {
-    dotnet --info
-    dotnet tool restore
-    dotnet restore OurChapter.sln
-    dotnet build OurChapter.sln --configuration Release --no-restore
-
+    Invoke-DotnetChecked --info
+    Invoke-DotnetChecked tool restore
+    Invoke-DotnetChecked restore
+    Invoke-DotnetChecked build --configuration Release --no-restore
+    Invoke-DotnetChecked tool run dotnet-ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build
     if ($IncludeSqlServerIntegration) {
-        dotnet test OurChapter.sln --configuration Release --no-build
+        Invoke-DotnetChecked test --configuration Release --no-build
+    } else {
+        Invoke-DotnetChecked test --configuration Release --no-build --filter "Category!=SqlServerIntegration"
     }
-    else {
-        dotnet test OurChapter.sln `
-            --configuration Release `
-            --no-build `
-            --filter "Category!=SqlServerIntegration"
-    }
-
-    dotnet tool run dotnet-ef migrations list `
-        --project src/OurChapter/OurChapter.Infrastructure.EntityFrameworkCore.SqlServer `
-        --startup-project src/OurChapter/OurChapter.Api `
-        --no-connect
-}
-finally {
-    Pop-Location
-}
+} finally { Pop-Location }
