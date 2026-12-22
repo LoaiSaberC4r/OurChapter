@@ -7,21 +7,46 @@ public sealed record Palette(string Background, string Text, string Font);
 
 public sealed class Layouts(Studio studio, IStore db) : ISlice
 {
+    public static void ValidateCatalog(string kind, string? definition)
+    {
+        if (kind is not ("template" or "theme")) return;
+        Require(!string.IsNullOrWhiteSpace(definition), "catalog.definition");
+        if (kind == "template") _ = Template(definition!);
+        else _ = Theme(definition!);
+    }
+
+    private static Canvas Template(string json)
+    {
+        var template = JsonSerializer.Deserialize<Canvas>(json, JsonSerializerOptions.Web) ?? throw new Rule("catalog.definition");
+        template.Validate();
+        Require(template.Audio == null && template.SourceMemory == null &&
+            template.Elements.All(e => e.Media == null && e.Qr == null && e.SourceField == null), "template.external");
+        return template;
+    }
+
+    private static Palette Theme(string json)
+    {
+        var palette = JsonSerializer.Deserialize<Palette>(json, JsonSerializerOptions.Web) ?? throw new Rule("catalog.definition");
+        Require(palette.Background != null && palette.Text != null && palette.Font is "sans-serif" or "serif" or "monospace",
+            "catalog.definition");
+        Canvas.CheckColor(palette.Background);
+        Canvas.CheckColor(palette.Text);
+        return palette;
+    }
+
     public async Task<Receipt> Apply(Guid book, ApplyLayout command, CancellationToken ct)
     {
+        if (await studio.Duplicate(book, command.Operation, "save", ct) is { } prior) return prior;
         var catalog = Found(await db.Catalog.AsNoTracking().SingleOrDefaultAsync(x => x.Id == command.CatalogId &&
             x.Published && (x.Kind == "template" || x.Kind == "theme"), ct));
         var current = await studio.Get(book, ct);
         var json = Found(catalog.Definition);
         var pages = current.Design.Pages.ToList();
-        var options = JsonSerializerOptions.Web;
         var key = $"{catalog.Id}/{catalog.Version}";
         Design next;
         if (catalog.Kind == "template")
         {
-            var template = Found(JsonSerializer.Deserialize<Canvas>(json, options));
-            template.Validate();
-            Require(template.Audio == null && template.Elements.All(e => e.Media == null), "template.external");
+            var template = Template(json);
             var page = template with { Id = command.Page ?? Guid.NewGuid() };
             if (command.Page == null) pages.Add(page);
             else
@@ -34,9 +59,7 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
         }
         else
         {
-            var palette = Found(JsonSerializer.Deserialize<Palette>(json, options));
-            Canvas.CheckColor(palette.Background); Canvas.CheckColor(palette.Text);
-            Require(palette.Font is "sans-serif" or "serif" or "monospace");
+            var palette = Theme(json);
             next = current.Design with
             {
                 Theme = key,

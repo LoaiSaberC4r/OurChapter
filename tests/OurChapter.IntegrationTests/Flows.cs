@@ -5,8 +5,13 @@ using OurChapter.Application.Accounts;
 namespace OurChapter.IntegrationTests;
 
 [Trait("Category", "SqlServerIntegration")]
-public sealed partial class Flows(SqlFixture app) : IClassFixture<SqlFixture>
+public sealed partial class Flows(SqlFixture app) : IClassFixture<SqlFixture>, IAsyncDisposable
 {
+    // Isolate rate limits between test cases while partners use the same API instance.
+    private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program>? hostForTest;
+    private HttpClient FreshClient() => (hostForTest ??= app.WithWebHostBuilder(_ => { })).CreateClient();
+    public ValueTask DisposeAsync() => hostForTest?.DisposeAsync() ?? ValueTask.CompletedTask;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private readonly string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
     private static string Address() => Guid.NewGuid().ToString("N") + "@example.test";

@@ -23,8 +23,7 @@ public static class BookRoutes
         books.MapPost("/{id:guid}/layout", (Guid id, ApplyLayout r, Layouts h, CancellationToken ct) => h.Apply(id, r, ct));
         books.MapPut("/{id:guid}/canvas", (Guid id, BookEdit r, Studio h, CancellationToken ct) => h.Save(id, r, ct));
         books.MapPut("/{id:guid}/pages", (Guid id, PageEdit r, Studio h, CancellationToken ct) => h.Page(id, r, ct));
-        books.MapGet("/{id:guid}/pages/{page:guid}", async (Guid id, Guid page, Studio h, CancellationToken ct) =>
-            Rule.Found((await h.Get(id, ct)).Design.Pages.SingleOrDefault(p => p.Id == page)));
+        books.MapGet("/{id:guid}/pages/{page:guid}", (Guid id, Guid page, BookPages h, CancellationToken ct) => h.Get(id, page, ct));
         books.MapGet("/{id:guid}/chapters", async (Guid id, Studio h, CancellationToken ct) =>
             (await h.Get(id, ct)).Design.Pages.GroupBy(p => p.Chapter).Select(g => new { title = g.Key, pages = g.Select(p => p.Id) }));
         foreach (var action in new[] { "finalize", "reopen", "undo", "redo" })

@@ -116,6 +116,10 @@ public sealed partial class Flows
         await CheckSubscription(bob, book.Id, allowed: true);
         var path = "books/" + book.Id;
         var design = (await bob.GetFromJsonAsync<BookView>(Api + path, Ct))!.Design;
+        var pageUrl = Api + path + "/pages/" + design.Pages[0].Id;
+        Assert.Equal(HttpStatusCode.NotFound, (await third.GetAsync(pageUrl, Ct)).StatusCode);
+        Assert.Equal(design.Pages[0].Id, (await alice.GetFromJsonAsync<Canvas>(pageUrl, Ct))!.Id);
+        Assert.Equal(HttpStatusCode.NotFound, (await bob.GetAsync(Api + path + "/pages/" + Guid.NewGuid(), Ct)).StatusCode);
         var race = await Task.WhenAll(alice.PutAsJsonAsync(Api + path + "/canvas", new BookEdit(Guid.NewGuid(), 1, design), Ct),
             bob.PostAsJsonAsync(Api + path + "/finalize", new Transition(Guid.NewGuid(), 1), Ct));
         Assert.Single(race, r => r.StatusCode == HttpStatusCode.Conflict);
@@ -167,6 +171,7 @@ public sealed partial class Flows
             Assert.True(await db.Publications.AnyAsync(p => p.Id == queued.Id && p.State == "revoked", Ct));
             Assert.False(File.Exists(Path.Combine(app.Root, queued.Id.ToString("N") + ".zip")));
         }
+        Assert.False((await bob.GetAsync(pageUrl, Ct)).IsSuccessStatusCode);
         Assert.False((await bob.GetAsync(Api + path + "/revisions/1", Ct)).IsSuccessStatusCode);
         Assert.False((await bob.GetAsync(download, Ct)).IsSuccessStatusCode);
         Assert.False((await bob.GetAsync(Api + "media/" + photo, Ct)).IsSuccessStatusCode);

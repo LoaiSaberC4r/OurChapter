@@ -9,7 +9,7 @@ public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6, s
 public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null);
 public interface IQrEncoder { Stream Encode(Guid id, int scale, string? color); }
 
-public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncoder qr, TimeProvider time) : ISlice
+public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncoder qr, TimeProvider time, IAtomic atomic) : ISlice
 {
     public static async Task<bool> Available(IStore db, Guid? space, string kind, Guid? target, CancellationToken ct)
     {
@@ -27,7 +27,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             _ => false
         };
     }
-    public async Task<Receipt> Queue(OutputRequest data, CancellationToken ct)
+    public Task<Receipt> Queue(OutputRequest data, CancellationToken ct) => atomic.Run(async () =>
     {
         Require(data.Kind is "personal" or "world" or "memory" or "category" or "pdf");
         var scope = data.Kind == "personal" ? (Guid?)null : actor.Space;
@@ -36,7 +36,9 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         if (existing != null)
         {
             Require(existing.Kind == data.Kind && existing.Target == data.Target && scope == existing.SpaceId, "conflict", 409);
-            return new(existing.Id);
+            Require((data.Revision == null || existing.Revision == data.Revision) &&
+                (data.Print == null || existing.Options == JsonSerializer.Serialize(data.Print)), "operation.conflict", 409);
+            return new Receipt(existing.Id);
         }
         Require(data.Kind == "pdf" || data.Revision == null && data.Print == null);
         var print = data.Print ?? new();
@@ -57,9 +59,8 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         var item = Publication.Queue(actor.User, actor.Session, scope, data.Operation, data.Kind, data.Target, revision, JsonSerializer.Serialize(print), time.GetUtcNow());
         db.Publications.Add(item);
         db.Jobs.Add(new Job { UserId = actor.User, SpaceId = scope, Kind = "export", Target = item.Id, Due = time.GetUtcNow() });
-        await db.SaveChangesAsync(ct);
-        return new(item.Id);
-    }
+        return new Receipt(item.Id);
+    }, ct);
     private async Task<Publication> Get(Guid id, CancellationToken ct)
     {
         var item = Found(await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Id == id && (x.SpaceId == null || x.SpaceId == actor.Tenant), ct));
@@ -87,14 +88,13 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             x.Id == id && x.State == "ready" && x.UserId == actor.User && x.Until > time.GetUtcNow() &&
             (x.SpaceId == null || x.SpaceId == actor.Tenant), token));
     }
-    public async Task<Receipt> CreateQr(ReferenceRequest r, CancellationToken ct)
+    public Task<Receipt> CreateQr(ReferenceRequest r, CancellationToken ct) => atomic.Run(async () =>
     {
         Require(r.Kind is "memory" or "book" or "media" or "gallery" or "category" or "external" && await Available(db, actor.Space, r.Kind, r.Target, ct), "missing", 404);
         var item = QrReference.Create(actor.Space, r.Target, r.Kind, r.Scale, r.Color, r.Destination);
         db.Qr.Add(item);
-        await db.SaveChangesAsync(ct);
-        return new(item.Id);
-    }
+        return new Receipt(item.Id);
+    }, ct);
     private async Task<QrReference> Resolve(Guid id, CancellationToken ct)
     {
         var item = Found(await db.Qr.SingleOrDefaultAsync(x => x.SpaceId == actor.Space && x.Id == id && !x.Revoked, ct));

@@ -33,17 +33,21 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
             previous = count;
         } while (await timer.WaitForNextTickAsync(stop.Token));
     }
-    public Task Subscribe(Guid book) => Join(book, false);
-    public Task SubscribeMemory(Guid memory) => Join(memory, true);
-    private async Task Join(Guid book, bool memory)
+    public Task<int> Subscribe(Guid book) => Join(book, false);
+    public Task<int> SubscribeMemory(Guid memory) => Join(memory, true);
+    private async Task<int> Join(Guid book, bool memory)
     {
         var user = Guid.Parse(Context.User!.FindFirstValue("sub")!);
         var session = Guid.Parse(Context.User!.FindFirstValue("sid")!);
         if (!await access.Bind(user, session, Context.ConnectionAborted) || actor.Tenant == null ||
            !await Application.Publishing.Publishing.Available(db, actor.Space, memory ? "memory" : "book", book, Context.ConnectionAborted))
             throw new HubException("denied");
-        presence.Active[Context.ConnectionId] = new(user, session, actor.Space, book, memory);
-        await updates.Publish(new(actor.Space, book, 0, "joined"), Context.ConnectionAborted);
+        var current = new Subscription(user, session, actor.Space, book, memory);
+        if (presence.Active.TryGetValue(Context.ConnectionId, out var prior) && prior != current &&
+            presence.Active.TryRemove(new KeyValuePair<string, Subscription>(Context.ConnectionId, prior)))
+            await updates.Publish(new(prior.Space, prior.Book, 0, "left"), Context.ConnectionAborted);
+        presence.Active[Context.ConnectionId] = current;
+        return await updates.Joined(current, Context.ConnectionAborted);
     }
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
@@ -55,8 +59,13 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
 
 public sealed class LiveChanges(Presence presence, IHubContext<BookHub> hub, IServiceScopeFactory scopes) : IRealtime
 {
-    public async Task Publish(Changed change, CancellationToken ct)
+    public Task Publish(Changed change, CancellationToken ct) => Send(change, ct);
+    public Task<int> Joined(Subscription current, CancellationToken ct) =>
+        Send(new(current.Space, current.Book, 0, "joined"), ct);
+
+    private async Task<int> Send(Changed change, CancellationToken ct)
     {
+        var people = new HashSet<Guid>();
         foreach (var (client, subscription) in presence.Active)
         {
             if (subscription.Book != change.Resource || subscription.Space != change.SpaceId) continue;
@@ -66,8 +75,13 @@ public sealed class LiveChanges(Presence presence, IHubContext<BookHub> hub, ISe
                 && sp.GetRequiredService<Actor>().Tenant == subscription.Space
                 && await Application.Publishing.Publishing.Available(sp.GetRequiredService<OurChapterDbContext>(), subscription.Space,
                     subscription.Memory ? "memory" : "book", change.Resource, ct))
+            {
+                if (!presence.Active.TryGetValue(client, out var current) || current != subscription) continue;
+                people.Add(subscription.User);
                 await hub.Clients.Client(client).SendAsync("changed", change.Resource, change.Version, change.Kind, ct);
-            else presence.Active.TryRemove(client, out _);
+            }
+            else presence.Active.TryRemove(new KeyValuePair<string, Subscription>(client, subscription));
         }
+        return people.Count;
     }
 }

@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 122 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 123 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -112,6 +112,7 @@ The 122 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/notifications | Account | — (unread, offset) | 200 NoticeView[] |
 | DELETE | /api/v1/notifications/{id} | Account | — (id) | 200 integer or string |
 | POST | /api/v1/notifications/{id}/read | Account | — (id) | 200 — |
+| GET | /api/v1/notifications/{id}/target | Recipient and current target access | — (id) | 200 NoticeTarget |
 | POST | /api/v1/notifications/push | Account | Subscribe | 200 Receipt |
 | DELETE | /api/v1/notifications/push/{id} | Account | — (id) | 200 — |
 | POST | /api/v1/notifications/read-all | Account | — | 200 integer or string |

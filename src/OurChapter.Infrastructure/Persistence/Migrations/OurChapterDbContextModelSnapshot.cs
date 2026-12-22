@@ -330,6 +330,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<int?>("Redo")
                         .HasColumnType("int");
 
+                    b.PrimitiveCollection<string>("RedoTrail")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Snapshot")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");

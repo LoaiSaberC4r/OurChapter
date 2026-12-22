@@ -53,6 +53,8 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.NotFound, (await alice.GetAsync(media, Ct)).StatusCode);
         var history = (await alice.GetFromJsonAsync<Design>(Api + "books/" + book.Id + "/revisions/1", Ct))!;
         Assert.Equal("placeholder", Assert.Single(history.Pages[0].Elements).Kind);
+        var visible = await alice.GetFromJsonAsync<Canvas>(Api + "books/" + book.Id + "/pages/" + page.Id, Ct);
+        Assert.Equal("placeholder", Assert.Single(visible!.Elements).Kind);
         var fallback = (await bob.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.Single(c => c.Id == art.Id);
         Assert.Null(fallback.Image);
         Assert.NotEmpty(await bob.GetByteArrayAsync(fallback.Representative, Ct));

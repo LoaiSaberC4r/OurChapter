@@ -22,6 +22,7 @@ public static class JourneyRoutes
         api.MapPost("/notifications/push", (Subscribe r, IPush h, CancellationToken ct) => h.OptIn(r, ct));
         api.MapDelete("/notifications/push/{id:guid}", (Guid id, IPush h, CancellationToken ct) => h.OptOut(id, ct));
         api.MapGet("/notifications", (bool? unread, int? offset, Interactions h, CancellationToken ct) => h.Inbox(unread ?? false, offset ?? 0, ct));
+        api.MapGet("/notifications/{id:guid}/target", (Guid id, NotificationLinks h, CancellationToken ct) => h.Resolve(id, ct));
         api.MapGet("/notifications/unread", (Interactions h, CancellationToken ct) => h.Unread(ct));
         api.MapPost("/notifications/read-all", (Interactions h, CancellationToken ct) => h.ReadAll(ct));
         api.MapDelete("/notifications/{id:guid}", (Guid id, Interactions h, CancellationToken ct) => h.Dismiss(id, ct));

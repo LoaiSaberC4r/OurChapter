@@ -15,6 +15,7 @@ public static class Errors
         ["canvas.duplicate"] = ("Each element needs a unique ID", "يجب أن يكون لكل عنصر معرّف فريد"),
         ["canvas.large"] = ("The design exceeds the allowed size", "تجاوز التصميم الحجم المسموح"),
         ["capsule.locked"] = ("This capsule is locked", "هذه الكبسولة مغلقة"),
+        ["catalog.definition"] = ("Provide a valid template or theme definition", "أدخل تعريفاً صالحاً للقالب أو النسق"),
         ["catalog.unavailable"] = ("Default categories are unavailable", "الفئات الافتراضية غير متاحة"),
         ["categories.invalid"] = ("Select at least one valid category without duplicates", "اختر فئة صالحة واحدة على الأقل دون تكرار"),
         ["categories.replacement"] = ("Select an alternative category for affected memories", "اختر فئة بديلة للذكريات المتأثرة"),
@@ -47,6 +48,7 @@ public static class Errors
         ["password.invalid"] = ("Check the password length", "تحقق من طول كلمة المرور"),
         ["photos.invalid"] = ("Choose between 1 and 100 distinct photos", "اختر من صورة واحدة إلى 100 صورة مختلفة"),
         ["primary.invalid"] = ("Choose the primary photo from the attached photos", "اختر الصورة الرئيسية من الصور المرفقة"),
+        ["print.preview"] = ("Preview all pages at the new size and orientation before saving", "عاين جميع الصفحات بالحجم والاتجاه الجديدين قبل الحفظ"),
         ["print.resolution"] = ("Some images may print below 300 DPI", "قد تقل دقة طباعة بعض الصور عن 300 نقطة في البوصة"),
         ["push.disabled"] = ("Browser notifications are unavailable", "إشعارات المتصفح غير متاحة"),
         ["push.endpoint"] = ("Use an approved push service", "استخدم خدمة إشعارات معتمدة"),
@@ -60,7 +62,7 @@ public static class Errors
         ["space.full"] = ("This space cannot accept another member", "لا يمكن للمساحة قبول عضو آخر"),
         ["space.required"] = ("Join an available space to continue", "انضم إلى مساحة متاحة للمتابعة"),
         ["support.topic"] = ("Select a supported help topic", "اختر موضوع دعم متاحاً"),
-        ["template.external"] = ("Templates cannot include private media", "لا يمكن للقوالب تضمين وسائط خاصة"),
+        ["template.external"] = ("Templates cannot reference private media, memories or QR codes", "لا يمكن للقوالب الإشارة إلى وسائط أو ذكريات أو رموز استجابة سريعة خاصة"),
         ["upload.offset"] = ("Refresh the upload progress before resuming", "حدّث تقدم الرفع قبل المتابعة"),
     };
     public static string Message(string code, bool ar, string fallback) =>

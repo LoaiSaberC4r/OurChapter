@@ -8,6 +8,15 @@ namespace OurChapter.Infrastructure.Publishing;
 
 public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, PrivateStorage files, IConfiguration config, IQrEncoder encoder)
 {
+    public static bool BelowPrintResolution(int width, int height, double boxWidthMm, double boxHeightMm, bool fullSize)
+    {
+        if (width <= 0 || height <= 0 || boxWidthMm <= 0 || boxHeightMm <= 0) return true;
+        // The renderer uses object-fit:contain. Only one side fills the box.
+        var mmPerOriginalPixel = Math.Min(boxWidthMm / width, boxHeightMm / height);
+        var fraction = fullSize ? 1 : Math.Min(1, 640d / Math.Max(width, height));
+        return 25.4 * fraction / mmPerOriginalPixel < 300 - 1e-7;
+    }
+
     public async Task<string?> Render(Design design, PrintSettings options, string path, CancellationToken ct)
     {
         var pages = design.Pages.Where(p => options.Pages == null || options.Pages.Contains(p.Id)).ToArray();
@@ -42,9 +51,8 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, PrivateSt
                         var heic = asset.Mime == "image/heic";
                         var high = options.HighQuality && asset.Kind == "photo" && (!heic || File.Exists(files.FilePath(asset.Id, "print")));
                         var mime = high && !heic ? asset.Mime : "image/jpeg";
-                        var pixels = high ? asset.Width : Math.Min(asset.Width, 640);
-                        if (pixels < element.Width * scale / 25.4 * 300 ||
-                            (high ? asset.Height : Math.Min(asset.Height, 640)) < element.Height * scale / 25.4 * 300) warn = true;
+                        if (BelowPrintResolution(asset.Width, asset.Height, element.Width * scale, element.Height * scale, high))
+                            warn = true;
                         var url = "https://objects.invalid/" + asset.Id;
                         images[url] = (files.FilePath(asset.Id, high ? heic ? "print" : "original" : "thumb"), mime);
                         html.Append("<img src='").Append(url).Append("'>");

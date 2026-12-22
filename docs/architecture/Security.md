@@ -21,3 +21,11 @@ Set RecoveryHold=true outside the database on both hosts before restoring any ba
 - A single-process IP limiter and in-memory presence registry do not coordinate replicas. Long streams recheck membership, session and file eligibility at most every 256 KiB. Bytes already delivered cannot be recalled. Distributed authority, key rotation, TOTP secret encryption at rest and independent abuse testing need review.
 - Decoder resource controls are partial. Production isolation, malformed-media testing, residue cleanup for terminal processing failures, and HEIC/codec portability tests are still required. Chrome sandbox compatibility must be checked in the actual runtime.
 - Test QA is representative. Review registration timing, credential-change reauthentication, authorization races, legal retention, secret rotation, data retention, third-party licenses and infrastructure security before release.
+
+## Worker and transfer boundaries
+
+The request host reads an upload chunk before taking SQL locks. It revalidates the session and current space, ownership, upload state, offset and chunk hash before committing the chunk. The response stream rechecks the session, membership and resource every 256 KiB. A restriction terminates the response at the next boundary. The client may already have received earlier data.
+
+Media and export jobs use random temporary names under the private root. Decoding, scanning, archive assembly and rendering run outside the final serializable transaction. The worker checks the lease, account, space and current asset or publication state before saving. Exports also check the original session and target. The worker moves staged files into place while SQL changes are uncommitted. A rejected job discards staging files. A partial move triggers cleanup, with retry inputs retained. Downloads always require a committed ready record.
+
+SQL and local storage have no shared atomic commit. A crash or an ambiguous commit after a rename may leave an inaccessible file for reconciliation. Never automatically delete durable originals based on a storage listing alone. Expired jobs can be reclaimed and rerendered. External push providers can accept a message and lose the response, so delivery is not guaranteed exactly once. Each device has a separate retry job, and consent is checked at delivery.

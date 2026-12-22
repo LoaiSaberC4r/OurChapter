@@ -289,6 +289,36 @@
         }
       }
     },
+    "/api/v1/notifications/{id}/target": {
+      "get": {
+        "tags": [
+          "OurChapter.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoticeTarget"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/notifications/unread": {
       "get": {
         "tags": [
@@ -4321,6 +4351,13 @@
           },
           "design": {
             "$ref": "#/components/schemas/Design"
+          },
+          "layoutPreview": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -5578,6 +5615,31 @@
           }
         }
       },
+      "NoticeTarget": {
+        "required": [
+          "kind"
+        ],
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "day": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date"
+          }
+        }
+      },
       "NoticeView": {
         "required": [
           "id",
@@ -6617,6 +6679,13 @@
               "string"
             ],
             "format": "int32"
+          },
+          "layoutPreview": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },

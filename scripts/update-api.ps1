@@ -13,6 +13,7 @@ function Get-OperationAccess([string]$method,[string]$path) {
         '/admin/(stats|health)' {return "platform.read"}
         '/admin/audit' {return "audit.read"}
         '/admin/jobs/' {return "jobs.retry"}
+        '/notifications/\{id\}/target$' {return "Recipient and current target access"}
         '/(account|auth/logout|locale|catalog|notifications|support)' {return "Account"}
         '/books/playback$' {return "Account"}
         '/media/\{id\}/dependencies$' {return "Space member"}

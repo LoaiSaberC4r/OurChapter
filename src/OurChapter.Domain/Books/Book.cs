@@ -15,6 +15,12 @@ public sealed class Book : Recoverable
     public bool Final { get; private set; }
     public int Cursor { get; private set; } = 1;
     public int? Redo { get; private set; }
+    public int[]? RedoTrail { get; private set; }
+    private void ClearRedo()
+    {
+        Redo = null;
+        RedoTrail = null;
+    }
     public static Book Draft(Guid space, Design design) => new() { SpaceId = space, Title = design.Title, Snapshot = design.Snapshot() };
     public Revision Record(Guid user, Guid operation, string action, int? parent = null)
     {
@@ -26,7 +32,7 @@ public sealed class Book : Recoverable
         Editable(expected);
         var json = design.Snapshot();
         var prior = Cursor;
-        Advance(expected); Cursor = Version; Redo = null;
+        Advance(expected); Cursor = Version; ClearRedo();
         Title = design.Title; Snapshot = json;
         return Record(user, operation, "save", prior);
     }
@@ -34,15 +40,29 @@ public sealed class Book : Recoverable
     {
         Expect(expected);
         Rule.Require(Deleted == null && Final != finalize && (!finalize || Design.Parse(Snapshot).Pages.Length > 0), "book.state", 409);
-        Advance(expected); Final = finalize; Redo = null;
+        Advance(expected); Final = finalize; ClearRedo();
         return Record(user, operation, finalize ? "finalize" : "reopen");
     }
     public Revision Navigate(int expected, Guid user, Guid operation, Revision head, Revision target, bool redo)
     {
         Editable(expected);
         Rule.Require(head.BookId == Id && target.BookId == Id && head.Number == Cursor && (redo
-            ? Redo == target.Number && target.Author == user : head.Parent == target.Number && head.Author == user), "history.conflict", 409);
-        Redo = redo ? null : Cursor; Cursor = target.Number;
+            ? Redo == target.Number && target.Parent == head.Number && target.Author == user : head.Parent == target.Number && head.Author == user), "history.conflict", 409);
+        if (redo)
+        {
+            if (RedoTrail is { Length: > 0 } trail)
+            {
+                Redo = trail[^1];
+                RedoTrail = trail.Length > 1 ? trail[..^1] : null;
+            }
+            else ClearRedo();
+        }
+        else
+        {
+            if (Redo is int next) RedoTrail = [.. RedoTrail ?? [], next];
+            Redo = Cursor;
+        }
+        Cursor = target.Number;
         Snapshot = target.Snapshot; Title = Design.Parse(Snapshot).Title; Advance(expected);
         return Record(user, operation, redo ? "redo" : "undo");
     }

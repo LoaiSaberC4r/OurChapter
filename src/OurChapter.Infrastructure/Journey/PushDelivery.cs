@@ -36,6 +36,8 @@ internal sealed class PushDelivery(OurChapterDbContext db, IDataProtectionProvid
     {
         var attempt = await db.Set<PushAttempt>().SingleOrDefaultAsync(x => x.Id == job.Target && x.UserId == job.UserId, ct);
         if (attempt == null) return;
+        // Save with the job completion, including terminal opt-outs. A thrown transport error rolls this back.
+        db.Remove(attempt);
         var notice = await db.Notices.SingleOrDefaultAsync(n => n.Id == attempt.Notice && n.UserId == job.UserId && !n.Read, ct);
         var subscription = await db.Set<Subscription>().SingleOrDefaultAsync(x => x.UserId == job.UserId && x.Id == attempt.Device, ct);
         var user = await db.Users.SingleOrDefaultAsync(x => x.Id == job.UserId && !x.Suspended && !x.ErasureRequested, ct);
@@ -46,7 +48,6 @@ internal sealed class PushDelivery(OurChapterDbContext db, IDataProtectionProvid
         var input = Found(JsonSerializer.Deserialize<Subscribe>(data));
         var message = user.Language == "ar" ? "لديك إشعار جديد" : "You have a new notification";
         if (!await transport.Deliver(input, message, ct)) db.Remove(subscription);
-        db.Remove(attempt);
     }
 }
 public sealed class PushAttempt : Entity

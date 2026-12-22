@@ -27,6 +27,7 @@ public static class Registration
         else services.AddScoped<Actor>().AddSingleton(TimeProvider.System);
         services.AddDbContext<OurChapterDbContext>(o => o.UseSqlServer(config.GetConnectionString("Database")
             ?? throw new InvalidOperationException("Set ConnectionStrings:Database")));
+        services.AddScoped<Application.Books.IBookPageReader, BookPageReader>();
         services.AddScoped<Application.Journey.IJourneyReadModel, JourneyReadModel>();
         services.AddScoped<IStore>(sp => sp.GetRequiredService<OurChapterDbContext>());
         var protection = services.AddDataProtection().SetApplicationName("OurChapter");

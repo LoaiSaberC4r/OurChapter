@@ -26,7 +26,7 @@ public sealed class StorageLimits
     public int ChunkBytes { get; init; } = 4_194_304;
     public int Batch { get; init; } = 20;
 }
-public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimits limits, TimeProvider time) : ISlice
+public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimits limits, TimeProvider time, IAtomic atomic) : ISlice
 {
     public static async Task RequireReady(IStore db, Guid space, IEnumerable<Guid> values, string? kind, CancellationToken ct)
     {
@@ -36,7 +36,7 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
             (kind == null || x.Kind == kind) && ids.Contains(x.Id), ct);
         Require(count == ids.Length, "media.unavailable", 404);
     }
-    public async Task<List<UploadState>> Start(Upload[] items, CancellationToken ct)
+    public Task<List<UploadState>> Start(Upload[] items, CancellationToken ct) => atomic.Run(() =>
     {
         Require(items.Length > 0 && items.Length <= limits.Batch);
         var list = new List<UploadState>();
@@ -48,17 +48,16 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
             db.Assets.Add(asset);
             list.Add(State(asset));
         }
-        await db.SaveChangesAsync(ct);
-        return list;
-    }
+        return Task.FromResult(list);
+    }, ct);
     private static UploadState State(Asset x) => new(x.Id, x.Received, x.Size, x.State, x.Version, x.DuplicateOf);
-    public async Task Cancel(Guid id, CancellationToken ct)
+    public Task Cancel(Guid id, CancellationToken ct) => atomic.Run(async () =>
     {
         var asset = await Owned(id, ct);
         asset.Cancel();
-        await db.SaveChangesAsync(ct);
-    }
-    public async Task Retry(Guid id, CancellationToken ct)
+        return true;
+    }, ct);
+    public Task Retry(Guid id, CancellationToken ct) => atomic.Run(async () =>
     {
         var asset = await Owned(id, ct);
         Require(asset.State == "processing", "upload.offset", 409);
@@ -66,8 +65,8 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
         job.Failed = false;
         job.Attempts = 0;
         job.Due = time.GetUtcNow();
-        await db.SaveChangesAsync(ct);
-    }
+        return true;
+    }, ct);
     private async Task<Asset> Owned(Guid id, CancellationToken ct) => Found(await db.Assets.SingleOrDefaultAsync(x =>
         x.Id == id && x.UserId == actor.User && x.CapsuleId == null && x.Deleted == null, ct));
     public async Task<UploadState> Status(Guid id, CancellationToken ct)
@@ -79,24 +78,31 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
     public async Task<UploadState> Append(Guid id, long offset, long? length, Stream body, CancellationToken ct)
     {
         Require(length is > 0 && length <= limits.ChunkBytes, "chunk.size", 413);
-        var asset = await Owned(id, ct);
-        Require(offset >= 0 && offset <= asset.Received, "upload.offset", 409);
+        var received = await db.Assets.Where(x => x.Id == id && x.UserId == actor.User && x.CapsuleId == null && x.Deleted == null)
+            .Select(x => (long?)x.Received).SingleOrDefaultAsync(ct) ?? throw new Rule("missing", 404);
+        Require(offset >= 0 && offset <= received, "upload.offset", 409);
         var (key, hash) = await storage.WriteChunk(body, (int)length!.Value, ct);
         var saved = false;
         try
         {
-            if (offset < asset.Received)
+            // Stream before taking locks. Recheck the live session, owner, scope and offset at commit.
+            var result = await atomic.Run(async () =>
             {
-                Require(await db.Chunks.AnyAsync(x => x.AssetId == id && x.Offset == offset && x.Hash == hash, ct), "upload.offset", 409);
-                return State(asset);
-            }
-            asset.Append(offset, (int)length.Value, time.GetUtcNow());
-            db.Chunks.Add(new Chunk { AssetId = id, Offset = offset, Key = key, Hash = hash, Size = (int)length.Value });
-            if (asset.State == "processing")
-                db.Jobs.Add(new Job { Kind = "media", SpaceId = asset.SpaceId, UserId = actor.User, Target = id, Due = time.GetUtcNow() });
-            await db.SaveChangesAsync(ct);
-            saved = true;
-            return State(asset);
+                var asset = await Owned(id, ct);
+                if (offset < asset.Received)
+                {
+                    Require(asset.State != "cancelled" && await db.Chunks.AnyAsync(x =>
+                        x.AssetId == id && x.Offset == offset && x.Hash == hash, ct), "upload.offset", 409);
+                    return (State(asset), false);
+                }
+                asset.Append(offset, (int)length.Value, time.GetUtcNow());
+                db.Chunks.Add(new Chunk { AssetId = id, Offset = offset, Key = key, Size = (int)length.Value, Hash = hash });
+                if (asset.State == "processing")
+                    db.Jobs.Add(new Job { Kind = "media", SpaceId = asset.SpaceId, UserId = actor.User, Target = id, Due = time.GetUtcNow() });
+                return (State(asset), true);
+            }, ct);
+            saved = result.Item2;
+            return result.Item1;
         }
         finally { if (!saved) storage.Remove(key, "part"); }
     }

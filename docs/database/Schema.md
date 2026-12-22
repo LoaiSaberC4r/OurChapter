@@ -18,6 +18,7 @@ One OurChapterDbContext uses SQL Server with Identity and explicit per-module co
 | 20261221154531 NotificationsAndSupport | Muted kinds, notice targets, unique device delivery attempts and support metadata |
 | 20261221155227 GalleryProjection | Covering index for tenant, deletion state, date and UUID order |
 | 20261221160357 BookActivityTimes | Creation and edit times for new book operations. Historical values remain nullable |
+| 20261222094248 BookRedoTrail | Nullable list of further redo revision numbers. The current redo number and stored revision snapshots are preserved |
 
 TenantPhotos narrows the asset kind to 20 characters. The known values are photo, video, audio and attachment. Review out-of-band data before any existing database upgrade. Two manually authored foreign keys use a stored computed discriminator and unique index because a personal asset has a nullable tenant and EF alternate keys cannot represent it. Keep these constraints during future schema changes.
 

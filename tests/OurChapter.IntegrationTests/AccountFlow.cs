@@ -9,7 +9,6 @@ namespace OurChapter.IntegrationTests;
 
 public sealed partial class Flows
 {
-    private HttpClient FreshClient() => app.WithWebHostBuilder(_ => { }).CreateClient();
 
     [Fact]
     public async Task OtpCooldownExpiryReplacementAndConcurrentConsumption()

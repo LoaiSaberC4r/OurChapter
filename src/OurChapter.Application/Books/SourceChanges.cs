@@ -26,6 +26,7 @@ public sealed class SourceChanges(Studio studio, IStore db, Actor actor) : ISlic
     }
     public async Task<Receipt> Apply(Guid id, Guid page, RefreshSource command, CancellationToken ct)
     {
+        if (await studio.Duplicate(id, command.Operation, "save", ct) is { } prior) return prior;
         var preview = await Preview(id, page, ct);
         Require(preview.Version == command.Version && preview.SourceVersion == command.SourceVersion, "conflict", 409);
         Require(command.Fields is { Length: > 0 and <= 4 } && command.Fields.All(f => f != null && preview.Current.Elements.Any(e => e.SourceField == f)));
@@ -35,11 +36,12 @@ public sealed class SourceChanges(Studio studio, IStore db, Actor actor) : ISlic
             Elements = preview.Current.Elements.Select((e, i) => e.SourceField != null && command.Fields.Contains(e.SourceField)
                 ? preview.Proposed.Elements[i] : e).ToArray()
         };
-        return await studio.Page(id, new(command.Operation, command.Version, updated, Array.FindIndex(book.Design.Pages, x => x.Id == page)), ct);
+        return await studio.Page(id, new(command.Operation, command.Version, updated, Array.FindIndex(book.Design.Pages, x => x.Id == page)),
+            new SourceExpectation(preview.Current.SourceMemory!.Value, command.SourceVersion), ct);
     }
     public async Task<Receipt> Restore(Guid id, int number, Transition request, CancellationToken ct)
     {
         var design = await studio.Revision(id, number, ct);
-        return await studio.Save(id, new(request.Operation, request.Version, design), ct);
+        return await studio.Save(id, new(request.Operation, request.Version, design, request.LayoutPreview), ct);
     }
 }

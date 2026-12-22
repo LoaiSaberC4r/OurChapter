@@ -18,6 +18,33 @@ public sealed partial class Flows
         public override DateTimeOffset GetUtcNow() => value;
     }
 
+    private async Task<(Receipt Space, Asset Photo)> PendingSpace(HttpClient a, Guid user)
+    {
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var image = Convert.FromBase64String("/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAwAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAE0AAQEAAAAAAAAAAAAAAAAAAAAHAQEBAQAAAAAAAAAAAAAAAAAABQcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCABAAEADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCOAN/SgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH/2Q==");
+        var photo = Asset.Start(user, null, "staged", "image/jpeg", image.Length, DateTimeOffset.UtcNow);
+        photo.Append(0, image.Length);
+        photo.Process(64, 64);
+        var files = scope.ServiceProvider.GetRequiredService<Infrastructure.Media.PrivateStorage>();
+        foreach (var variant in new[] { "original", "thumb" }) await File.WriteAllBytesAsync(files.FilePath(photo.Id, variant), image, Ct);
+        db.Assets.Add(photo);
+        db.Catalog.Add(CatalogItem.Create("category", "Sample", "عينة", null));
+        await db.SaveChangesAsync(Ct);
+        var space = await Create(a, "space", new Personalize("private", photo.Id, new(2020, 2, 29)));
+        return (space, photo);
+    }
+
+    private async Task<(Guid Space, Guid Photo, Receipt Memory)> WithMemory(HttpClient c)
+    {
+        await SignedIn(Address(), c);
+        var person = (await c.GetFromJsonAsync<Profile>(Api + "account", Ct))!;
+        var (space, photo) = await PendingSpace(c, person.Id);
+        var category = (await c.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.First().Id;
+        var memory = await Create(c, "memories", new MemoryContent("before", new(2020, 2, 29), [photo.Id], [category]));
+        return (space.Id, photo.Id, memory);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -32,16 +59,7 @@ public sealed partial class Flows
         var person = (await a.GetFromJsonAsync<Profile>(Api + "account", Ct))!;
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
-        var image = Convert.FromBase64String("/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAwAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAE0AAQEAAAAAAAAAAAAAAAAAAAAHAQEBAQAAAAAAAAAAAAAAAAAABQcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCABAAEADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCOAN/SgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH/2Q==");
-        var photo = Asset.Start(person.Id, null, "staged", "image/jpeg", image.Length, DateTimeOffset.UtcNow);
-        photo.Append(0, image.Length);
-        photo.Process(64, 64);
-        var files = scope.ServiceProvider.GetRequiredService<Infrastructure.Media.PrivateStorage>();
-        foreach (var variant in new[] { "original", "thumb" }) await File.WriteAllBytesAsync(files.FilePath(photo.Id, variant), image, Ct);
-        db.Assets.Add(photo);
-        db.Catalog.Add(CatalogItem.Create("category", "Sample", "عينة", null));
-        await db.SaveChangesAsync(Ct);
-        var space = await Create(a, "space", new Personalize("private", photo.Id, new(2020, 2, 29)));
+        var (space, photo) = await PendingSpace(a, person.Id);
         var pending = (await a.GetFromJsonAsync<SpaceDetails>(Api + "space", Ct))!;
         Assert.False(pending.Active);
         var category = (await a.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.First().Id;

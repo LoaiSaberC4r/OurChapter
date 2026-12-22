@@ -18,41 +18,52 @@ internal sealed class Encoder(IConfiguration config) : IQrEncoder
         return new MemoryStream(png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true), false);
     }
 }
-public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor, TimeProvider clock, PrivateStorage files, PrintRenderer renderer) : IJobHandler
+public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor, TimeProvider clock, PrivateStorage files, PrintRenderer renderer) : StagedJob(files)
 {
-    public string Kind => "export";
+    private string? warning;
+    private bool prepared;
+    public override string Kind => "export";
     private async Task<bool> Allowed(Publication item, CancellationToken ct) =>
         item.Until > clock.GetUtcNow() && await access.Bind(item.UserId, item.Session, ct) &&
         (item.SpaceId == null || actor.Tenant == item.SpaceId) && await Publisher.Available(db, item.SpaceId, item.Kind, item.Target, ct);
-    public async Task Run(Job job, CancellationToken ct)
+    private IQueryable<Publication> Current(Job job) => db.Publications.Where(x => x.Id == job.Target &&
+        x.UserId == job.UserId && x.SpaceId == job.SpaceId && x.State == "queued");
+
+    public override async Task Run(Job job, CancellationToken ct)
     {
-        var item = Found(await db.Publications.SingleOrDefaultAsync(x => x.Id == job.Target && x.UserId == job.UserId && x.SpaceId == job.SpaceId, ct));
-        if (item.State != "queued") return;
-        if (!await Allowed(item, ct)) { item.Revoke(); return; }
-        var temp = Guid.NewGuid();
-        var ext = item.Kind == "pdf" ? "pdf" : "zip";
-        try
+        prepared = false;
+        warning = null;
+        var item = await Current(job).AsNoTracking().SingleOrDefaultAsync(ct);
+        if (item == null || !await Allowed(item, ct)) return;
+        var temp = Stage(item.Kind == "pdf" ? "pdf" : "zip");
+        if (item.Kind == "pdf")
         {
-            string? warning = null;
-            if (ext == "pdf")
-            {
-                var json = await db.Revisions.Where(x => x.BookId == item.Target && x.Number == item.Revision && x.SpaceId == item.SpaceId)
-                    .Select(x => x.Snapshot).SingleAsync(ct);
-                var options = JsonSerializer.Deserialize<PrintSettings>(item.Options)!;
-                warning = await renderer.Render(Design.Parse(json), options, files.FilePath(temp, "tmp"), ct);
-            }
-            else await Package(item, temp, ct);
-            if (!await Allowed(item, ct)) { item.Revoke(); return; }
-            File.Move(files.FilePath(temp, "tmp"), files.FilePath(item.Id, ext), true);
-            item.Complete(warning);
-            db.Notices.Add(new Notice { UserId = item.UserId, Kind = "export", SpaceId = item.SpaceId ?? Guid.Empty, Source = item.Id, At = clock.GetUtcNow() });
+            var json = await db.Revisions.Where(x => x.BookId == item.Target && x.Number == item.Revision && x.SpaceId == item.SpaceId)
+                .Select(x => x.Snapshot).SingleAsync(ct);
+            var options = JsonSerializer.Deserialize<PrintSettings>(item.Options)!;
+            warning = await renderer.Render(Design.Parse(json), options, Files.FilePath(temp, "tmp"), ct);
         }
-        finally { files.Remove(temp, "tmp"); }
+        else await Package(item, temp, ct);
+        prepared = true;
+    }
+
+    public override async Task<bool> Complete(Job job, CancellationToken ct)
+    {
+        var item = await Current(job).SingleOrDefaultAsync(ct);
+        if (item == null) return false;
+        if (!prepared || !await Allowed(item, ct))
+        {
+            item.Revoke();
+            return false;
+        }
+        item.Complete(warning);
+        db.Notices.Add(new Notice { UserId = item.UserId, Kind = "export", SpaceId = item.SpaceId ?? Guid.Empty, Source = item.Id, At = clock.GetUtcNow() });
+        return true;
     }
 
     private async Task Package(Publication item, Guid temp, CancellationToken ct)
     {
-        await using var output = files.Create(temp, "tmp");
+        await using var output = Files.Create(temp, "tmp");
         await using var zip = new ZipArchive(output, ZipArchiveMode.Create, true);
         async Task Write<T>(string name, T data)
         {
@@ -119,7 +130,7 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
         await foreach (var asset in assets.AsAsyncEnumerable().WithCancellation(ct))
         {
             var path = "originals/" + asset.Id;
-            await using var src = files.Read(asset.Id, "original");
+            await using var src = Files.Read(asset.Id, "original");
             await using var dst = await zip.CreateEntry(path, CompressionLevel.NoCompression).OpenAsync(ct);
             await src.CopyToAsync(dst, ct);
             manifest.Add(new { asset.Id, path, asset.Mime, asset.Size, asset.Digest, asset.Captured, asset.Seconds, asset.Voice });

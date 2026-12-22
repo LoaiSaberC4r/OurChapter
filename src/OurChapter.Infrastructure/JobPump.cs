@@ -26,18 +26,33 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
         var job = await db.Jobs.SingleAsync(x => x.Id == next && x.Lease == lease, ct);
         using var activity = Source.StartActivity(job.Kind, ActivityKind.Consumer);
         activity?.SetTag("correlation", job.Correlation);
+        StagedJob? staged = null;
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromMinutes(8));
-            // Keep the privacy and approval reads locked until a destructive purge commits.
-            await using var purge = job.Kind == "purge"
-                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, deadline.Token) : null;
-            await handlers.Single(h => h.Kind == job.Kind).Run(job, deadline.Token);
+            var token = deadline.Token;
+            var handler = handlers.Single(h => h.Kind == job.Kind);
+            staged = handler as StagedJob;
+            if (staged != null) await staged.Run(job, token);
+            // Hold privacy and recipient reads through commit for database-only delivery jobs.
+            var guarded = staged != null || job.Kind is "purge" or "deliver" or "capsule" or "capsule-author" or "comment";
+            await using var tx = guarded
+                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, token) : null;
+            if (guarded)
+            {
+                var check = clock.GetUtcNow();
+                Require(await db.Jobs.AnyAsync(x => x.Id == job.Id && x.Lease == lease && !x.Done && !x.Failed && x.Due > check, token),
+                    "conflict", 409);
+            }
+            var promote = false;
+            if (staged != null) promote = await staged.Complete(job, token);
+            else await handler.Run(job, token);
             job.Done = true;
             job.Lease = null;
-            await db.SaveChangesAsync(ct);
-            if (purge != null) await purge.CommitAsync(ct);
+            await db.SaveChangesAsync(token);
+            if (promote) staged!.Promote(job.Target);
+            if (tx != null) await tx.CommitAsync(token);
             Attempts.Add(1, new KeyValuePair<string, object?>("outcome", "ok"));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -49,6 +64,11 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
                 .SetProperty(x => x.Failed, job.Attempts >= 5), ct);
             Attempts.Add(1, new KeyValuePair<string, object?>("outcome", "error"));
             log.LogWarning("Job {Kind} {Id} failed with {Type}, correlation {Correlation}", job.Kind, job.Id, ex.GetType().Name, job.Correlation);
+        }
+        finally
+        {
+            try { staged?.Discard(); }
+            catch (IOException) { log.LogWarning("Staging cleanup deferred for job {JobId}", job.Id); }
         }
         return true;
     }

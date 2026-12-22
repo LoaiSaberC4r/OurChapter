@@ -50,6 +50,7 @@ internal sealed class Administration(OurChapterDbContext db, Actor actor, TimePr
     public async Task<Receipt> Publish(Guid? id, CatalogInput data, CancellationToken ct)
     {
         Require((data.Definition?.Length ?? 0) <= 65536 && data.English?.Length <= 120 && data.Arabic?.Length <= 120);
+        if (data.Published) Application.Books.Layouts.ValidateCatalog(data.Kind, data.Definition);
         CatalogItem row;
         if (id == null)
         {

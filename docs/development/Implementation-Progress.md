@@ -4,6 +4,8 @@
 
 Continue on [PR 1](https://github.com/LoaiSaberC4r/OurChapter/pull/1) from 38757c5. See the [module report, measurements and acceptance checklist](OC-MASTER-002.md), [requirement traceability](Requirement-Traceability.md) and [command and query ADR](../adr/002-Command-and-query-boundaries.md). The previous report below is retained for historical comparison. Its missing-source assumptions, limits and verification figures have been superseded.
 
+The follow-up after 50f3582 adds SQL-backed race tests, staged worker outputs, repeatable book undo and redo, a required preview for page-size changes, live reconnect tests, authorized notification destinations and coverage of admin writes. The [acceptance report](OC-MASTER-002.md) records test counts, verified requirements and remaining work. Member erasure and full-space requests continue to hold content for policy review.
+
 ## OC-MASTER-001 historical implementation and acceptance report
 
 Overall status **In Progress**. This is a development backend with verified representative workflows. Full product acceptance and production readiness remain open.

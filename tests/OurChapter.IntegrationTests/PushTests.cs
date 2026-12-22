@@ -12,6 +12,8 @@ public sealed class PushTests
     internal sealed class Provider : HttpMessageHandler
     {
         public int Calls { get; private set; }
+        public List<string> Paths { get; } = [];
+        public Func<string, HttpStatusCode>? Respond { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
@@ -21,7 +23,9 @@ public sealed class PushTests
             var payload = await request.Content.ReadAsByteArrayAsync(ct);
             Assert.True(payload.Length > 100);
             Assert.DoesNotContain("notification", Encoding.UTF8.GetString(payload));
-            return new(Calls == 1 ? HttpStatusCode.Created : HttpStatusCode.Gone);
+            var path = request.RequestUri.AbsolutePath;
+            Paths.Add(path);
+            return new(Respond?.Invoke(path) ?? (Calls == 1 ? HttpStatusCode.Created : HttpStatusCode.Gone));
         }
     }
     [Fact]
