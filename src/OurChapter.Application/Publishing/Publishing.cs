@@ -4,7 +4,15 @@ namespace OurChapter.Application.Publishing;
 
 public sealed record OutputRequest(Guid Operation, string Kind, Guid? Target = null, PrintSettings? Print = null, int? Revision = null);
 public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null, bool PageNumbers = false);
-public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning);
+public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning, MediaRights Rights);
+public sealed record MediaRights(string Code, string Message, bool CopiesRecallable,
+    bool ExternalVideoRequiresVisiblePlayer, bool ExternalAudioExtractionAllowed)
+{
+    public static MediaRights For(string language) => new("media.rights", language == "ar"
+        ? "تحتفظ بحقوقك في المحتوى الذي ترفعه. استخدم فقط الوسائط التي يحق لك استخدامها والتزم بشروط مزوّد الفيديو. لا يمكن سحب النسخ التي سبق تنزيلها أو طباعتها."
+        : "You retain your rights to uploaded content. Use only media you have permission to use and follow the video provider’s terms. Previously downloaded or printed copies cannot be recalled.",
+        CopiesRecallable: false, ExternalVideoRequiresVisiblePlayer: true, ExternalAudioExtractionAllowed: false);
+}
 public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6, string? Color = null, string? Destination = null);
 public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null);
 public interface IQrEncoder { Stream Encode(Guid id, int scale, string? color); }
@@ -85,7 +93,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         var item = await Get(id, ct);
         var state = item.Until <= time.GetUtcNow() ? "expired" : item.State;
         if (state == "queued" && await db.Jobs.AnyAsync(x => x.Kind == "export" && x.Target == id && x.Failed, ct)) state = "failed";
-        return new(item.Id, item.Kind, state, item.Until, item.Warning);
+        return new(item.Id, item.Kind, state, item.Until, item.Warning, MediaRights.For(actor.Language));
     }
     public async Task Revoke(Guid id, CancellationToken ct)
     {

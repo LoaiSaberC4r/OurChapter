@@ -35,6 +35,11 @@ public sealed partial class Flows
         ], Transition: "flip");
         var printEdit = new PageEdit(Guid.NewGuid(), applied.Version, print, 1);
         (await bob.PutAsJsonAsync(Api + path + "/pages", printEdit, Ct)).EnsureSuccessStatusCode();
+        var quality = await alice.GetFromJsonAsync<Application.Library.Warning[]>(Api + path + "/quality", Ct);
+        Assert.Contains(quality!, w => w.Code == "text.mixedDirection");
+        Assert.DoesNotContain(quality!, w => w.Code == "qr.invalid");
+        var changes = await alice.GetFromJsonAsync<Difference[]>(Api + path + "/versions/compare?from=1&to=3", Ct);
+        Assert.Contains(changes!, change => change.Id == print.Id && change.Change == "added");
         Assert.Equal(HttpStatusCode.Conflict, (await alice.PostAsJsonAsync(Api + path + "/undo", new Transition(Guid.NewGuid(), 3), Ct)).StatusCode);
         await Create(bob, path + "/undo", new Transition(Guid.NewGuid(), 3));
         await Create(bob, path + "/redo", new Transition(Guid.NewGuid(), 4));
@@ -67,9 +72,30 @@ public sealed partial class Flows
         Assert.Contains(p.Letters, l => l.Value == "C");
         Assert.Contains(p.Letters, l => !string.IsNullOrWhiteSpace(l.FontName));
         Assert.Contains("https://example.test/story", System.Text.Encoding.Latin1.GetString(bytes));
-        Assert.Equal("print.resolution", (await alice.GetFromJsonAsync<OutputInfo>(Api + "exports/" + job.Id, Ct))!.Warning);
+        var output = (await alice.GetFromJsonAsync<OutputInfo>(Api + "exports/" + job.Id, Ct))!;
+        Assert.Equal("print.resolution", output.Warning);
+        Assert.False(output.Rights.CopiesRecallable);
+        Assert.False(output.Rights.ExternalAudioExtractionAllowed);
+        Assert.True(output.Rights.ExternalVideoRequiresVisiblePlayer);
         (await alice.DeleteAsync(Api + "exports/" + job.Id, Ct)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.NotFound, (await alice.GetAsync(Api + "exports/" + job.Id + "/download", Ct)).StatusCode);
+
+        // Save a book-only dedication and a reordered composition after revision recovery.
+        var ornament = new Element(Guid.NewGuid(), "decoration", 30, 60, 90, 90, 1, Icon: "★");
+        var dedication = new Canvas(Guid.NewGuid(), 800, 1000, [
+            ornament, ornament with { Id = Guid.NewGuid(), X = 680, Rotation = 45, Width = 80, Layer = 4 },
+            new(Guid.NewGuid(), "frame", 20, 20, 760, 960, 0),
+            new(Guid.NewGuid(), "shape", 240, 300, 320, 100, 2),
+            new(Guid.NewGuid(), "text", 100, 310, 600, 90, 3, Text: "إهداء", Alignment: "center"),
+            new(Guid.NewGuid(), "date", 200, 420, 400, 60, 5, Text: "2024")
+        ], Chapter: "مقدمة", Background: "#FFFFEE");
+        var revision = before with { Cover = photo, Pages = [dedication, page, print] };
+        (await alice.PutAsJsonAsync(Api + path + "/canvas", new BookEdit(Guid.NewGuid(), info.Version, revision), Ct)).EnsureSuccessStatusCode();
+        var saved = (await bob.GetFromJsonAsync<BookView>(Api + path, Ct))!;
+        Assert.Equal(revision.Snapshot(), saved.Design.Snapshot());
+        var reorder = revision with { Pages = [print, dedication] };
+        (await bob.PutAsJsonAsync(Api + path + "/canvas", new BookEdit(Guid.NewGuid(), saved.Version, reorder), Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(reorder.Snapshot(), (await alice.GetFromJsonAsync<BookView>(Api + path, Ct))!.Design.Snapshot());
     }
     private async Task BothRecipients(HttpClient alice, HttpClient bob, Guid recipient)
     {

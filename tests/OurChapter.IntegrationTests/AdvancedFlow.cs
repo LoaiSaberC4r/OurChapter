@@ -175,19 +175,27 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync(Api + $"imports?format=zip&operation={Guid.NewGuid()}",
             new ByteArrayContent(source.ToArray()), Ct)).StatusCode);
         var input = new ImportEntry(Guid.NewGuid(), new("Imported", new(2021, 1, 1), [photo], [category]));
-        var request = await Create(c, $"imports?format=json&operation={Guid.NewGuid()}", new { schema = 1, memories = new[] { input } });
+        var other = new ImportEntry(Guid.NewGuid(), new("Second", new(2021, 2, 1), [photo], [category]));
+        var request = await Create(c, $"imports?format=json&operation={Guid.NewGuid()}", new { schema = 1, memories = new[] { input, other } });
         var preview = (await c.GetFromJsonAsync<ImportPreview>(Api + $"imports/{request.Id}/preview", Ct))!;
-        var confirmation = new ConfirmImport(request.Id, Guid.NewGuid(), preview.Version, new() { [category] = category }, [new(input.Id)], true);
+        var confirmation = new ConfirmImport(request.Id, Guid.NewGuid(), preview.Version, new() { [category] = category }, [new(input.Id), new(other.Id)], true);
         var path = $"imports/{request.Id}/confirm";
         var job = await Create(c, path, confirmation);
         await ProcessJobs();
         Assert.Equal(job, await Create(c, path, confirmation));
-        var result = Assert.Single((await c.GetFromJsonAsync<ItemResult[]>(Api + $"imports/{job.Id}/items", Ct))!);
-        Assert.Equal("succeeded", result.Outcome);
+        var results = (await c.GetFromJsonAsync<ItemResult[]>(Api + $"imports/{job.Id}/items", Ct))!;
+        var result = Assert.Single(results, i => i.Source == input.Id);
+        Assert.All(results, item => Assert.Equal("succeeded", item.Outcome));
+        var address = Api + "memories/" + Assert.Single(results, i => i.Source == other.Id).Result;
+        var edited = (await c.GetFromJsonAsync<MemoryView>(address, Ct))!;
+        (await c.PutAsJsonAsync(address + "?version=" + edited.Version, edited.Content with { Title = "Keep" }, Ct)).EnsureSuccessStatusCode();
         Assert.Equal("Imported", (await c.GetFromJsonAsync<MemoryView>(Api + "memories/" + result.Result, Ct))!.Content.Title);
         var reverse = await Create(c, $"imports/{job.Id}/reverse?operation={Guid.NewGuid()}", new { });
         await ProcessJobs();
-        Assert.Equal(1, (await c.GetFromJsonAsync<WorkStatus>(Api + "imports/reversals/" + reverse.Id, Ct))!.Succeeded);
+        var status = (await c.GetFromJsonAsync<WorkStatus>(Api + "imports/reversals/" + reverse.Id, Ct))!;
+        Assert.Equal(2, status.Processed);
+        Assert.Equal(1, status.Succeeded);
+        Assert.Equal("Keep", (await c.GetFromJsonAsync<MemoryView>(address, Ct))!.Content.Title);
         Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync(Api + "memories/" + result.Result, Ct)).StatusCode);
         Assert.Equal(view.Id, (await c.GetFromJsonAsync<MemoryView>(Api + "memories/" + memory.Id, Ct))!.Id);
     }
