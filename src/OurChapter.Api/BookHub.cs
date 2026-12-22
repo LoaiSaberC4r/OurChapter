@@ -12,10 +12,12 @@ namespace OurChapter.Api;
 public sealed record Subscription(Guid User, Guid Session, Guid Space, Guid Book, bool Memory = false);
 public sealed class Presence
 {
+    public Guid Instance { get; } = Guid.NewGuid();
+    public ConcurrentDictionary<string, (int Version, int People)> Seen { get; } = new();
     public ConcurrentDictionary<string, Subscription> Active { get; } = new();
 }
 
-public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, Presence presence, LiveChanges updates) : Hub
+public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, Presence presence, LiveChanges updates, TimeProvider clock) : Hub
 {
     public async IAsyncEnumerable<int> WatchNotifications([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -42,22 +44,42 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         if (!await access.Bind(user, session, Context.ConnectionAborted) || actor.Tenant == null ||
            !await Application.Publishing.Publishing.Available(db, actor.Space, memory ? "memory" : "book", book, Context.ConnectionAborted))
             throw new HubException("denied");
+        await Leave();
+        var version = memory
+            ? await db.Memories.Where(x => x.SpaceId == actor.Space && x.Id == book && x.Deleted == null).Select(x => x.Version).SingleAsync(Context.ConnectionAborted)
+            : await db.Books.Where(x => x.SpaceId == actor.Space && x.Id == book && x.Deleted == null).Select(x => x.Version).SingleAsync(Context.ConnectionAborted);
+        db.Add(new LiveMember
+        {
+            Instance = presence.Instance,
+            Connection = Context.ConnectionId,
+            Session = session,
+            UserId = user,
+            SpaceId = actor.Space,
+            Target = book,
+            Memory = memory,
+            Expires = clock.GetUtcNow().AddSeconds(30)
+        });
+        await db.SaveChangesAsync(Context.ConnectionAborted);
+        presence.Seen[Context.ConnectionId] = (version, 0);
         var current = new Subscription(user, session, actor.Space, book, memory);
-        if (presence.Active.TryGetValue(Context.ConnectionId, out var prior) && prior != current &&
-            presence.Active.TryRemove(new KeyValuePair<string, Subscription>(Context.ConnectionId, prior)))
-            await updates.Publish(new(prior.Space, prior.Book, 0, "left"), Context.ConnectionAborted);
         presence.Active[Context.ConnectionId] = current;
         return await updates.Joined(current, Context.ConnectionAborted);
     }
+    private async Task Leave()
+    {
+        if (!presence.Active.TryRemove(Context.ConnectionId, out var prior)) return;
+        presence.Seen.TryRemove(Context.ConnectionId, out _);
+        await db.Set<LiveMember>().Where(x => x.Instance == presence.Instance && x.Connection == Context.ConnectionId).ExecuteDeleteAsync();
+        await updates.Publish(new(prior.Space, prior.Book, 0, "left"), CancellationToken.None);
+    }
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        if (presence.Active.TryRemove(Context.ConnectionId, out var prior))
-            await updates.Publish(new(prior.Space, prior.Book, 0, "left"), CancellationToken.None);
+        await Leave();
         await base.OnDisconnectedAsync(exception);
     }
 }
 
-public sealed class LiveChanges(Presence presence, IHubContext<BookHub> hub, IServiceScopeFactory scopes) : IRealtime
+public sealed class LiveChanges(Presence presence, IHubContext<BookHub> hub, IServiceScopeFactory scopes, OurChapterDbContext db, TimeProvider clock) : IRealtime
 {
     public Task Publish(Changed change, CancellationToken ct) => Send(change, ct);
     public Task<int> Joined(Subscription current, CancellationToken ct) =>
@@ -65,7 +87,7 @@ public sealed class LiveChanges(Presence presence, IHubContext<BookHub> hub, ISe
 
     private async Task<int> Send(Changed change, CancellationToken ct)
     {
-        var people = new HashSet<Guid>();
+        var people = await Count(change.SpaceId, change.Resource, ct);
         foreach (var (client, subscription) in presence.Active)
         {
             if (subscription.Book != change.Resource || subscription.Space != change.SpaceId) continue;
@@ -77,11 +99,57 @@ public sealed class LiveChanges(Presence presence, IHubContext<BookHub> hub, ISe
                     subscription.Memory ? "memory" : "book", change.Resource, ct))
             {
                 if (!presence.Active.TryGetValue(client, out var current) || current != subscription) continue;
-                people.Add(subscription.User);
+                if (!presence.Seen.TryGetValue(client, out var prior)) continue;
+                if (change.Kind is "joined" or "left" && prior.People == people) continue;
+                if (change.Kind is not ("comment" or "reaction" or "shared-favorite") && change.Version > 0 && change.Version <= prior.Version) continue;
+                if (!presence.Seen.TryUpdate(client, (Math.Max(prior.Version, change.Version), people), prior)) continue;
                 await hub.Clients.Client(client).SendAsync("changed", change.Resource, change.Version, change.Kind, ct);
             }
             else presence.Active.TryRemove(new KeyValuePair<string, Subscription>(client, subscription));
         }
-        return people.Count;
+        return people;
+    }
+    internal Task<int> Count(Guid space, Guid target, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        return db.Set<LiveMember>().Where(x => x.SpaceId == space && x.Target == target && x.Expires > now &&
+            db.Sessions.Any(s => s.Id == x.Session && !s.Revoked && s.UserId == x.UserId && s.Until > now) &&
+            db.Users.Any(u => u.Id == x.UserId && !u.ErasureRequested && !u.Suspended && u.EmailConfirmed) &&
+            db.Members.Any(m => m.UserId == x.UserId && m.SpaceId == space) && db.Spaces.Any(s => s.Id == space && !s.Restricted))
+            .Select(x => x.UserId).Distinct().CountAsync(ct);
+    }
+
+    internal async Task Poll(string client, Subscription s, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var lease = db.Set<LiveMember>().Where(x => x.Instance == presence.Instance && x.Connection == client && x.Target == s.Book);
+        using var scope = scopes.CreateScope();
+        var sp = scope.ServiceProvider;
+        if (!await sp.GetRequiredService<Access>().Bind(s.User, s.Session, ct) || sp.GetRequiredService<Actor>().Tenant != s.Space ||
+            !await Application.Publishing.Publishing.Available(sp.GetRequiredService<OurChapterDbContext>(), s.Space,
+                s.Memory ? "memory" : "book", s.Book, ct))
+        {
+            presence.Active.TryRemove(new KeyValuePair<string, Subscription>(client, s));
+            await lease.ExecuteDeleteAsync(ct);
+            return;
+        }
+        await lease.Where(x => x.Expires < now.AddSeconds(15)).ExecuteUpdateAsync(u => u.SetProperty(x => x.Expires, now.AddSeconds(30)), ct);
+        if (!presence.Seen.TryGetValue(client, out var seen) || !presence.Active.TryGetValue(client, out var active) || active != s) return;
+        var count = await Count(s.Space, s.Book, ct);
+        if (seen.People != 0 && count != seen.People)
+            await Send(new(s.Space, s.Book, 0, count > seen.People ? "joined" : "left"), ct);
+        // Every replica reads the committed audit and revision streams with its own connection cursor.
+        if (s.Memory)
+        {
+            var changes = await db.Audits.Where(a => a.SpaceId == s.Space && a.ResourceType == "memory" && a.Target == s.Book &&
+                a.ResourceVersion > seen.Version).OrderBy(a => a.ResourceVersion).Take(50).Select(a => a.ResourceVersion).ToListAsync(ct);
+            foreach (var version in changes) await Send(new(s.Space, s.Book, version!.Value, "updated"), ct);
+        }
+        else
+        {
+            var changes = await sp.GetRequiredService<OurChapterDbContext>().Revisions.Where(r => r.SpaceId == s.Space &&
+                r.BookId == s.Book && r.Number > seen.Version).OrderBy(r => r.Number).Take(50).Select(r => new { r.Number, r.Action }).ToListAsync(ct);
+            foreach (var change in changes) await Send(new(s.Space, s.Book, change.Number, change.Action), ct);
+        }
     }
 }

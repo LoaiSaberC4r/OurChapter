@@ -3,12 +3,37 @@ using OurChapter.Domain;
 namespace OurChapter.Application.Books;
 
 public sealed record ApplyLayout(Guid Operation, int Version, Guid CatalogId, Guid? Page = null);
+public sealed record FeatureSwitch(string Key, bool? Enabled);
 public sealed record Palette(string Background, string Text, string Font);
 
 public sealed class Layouts(Studio studio, IStore db) : ISlice
 {
     public static void ValidateCatalog(string kind, string? definition)
     {
+        if (kind == "setting" && definition != null)
+        {
+            var settings = JsonSerializer.Deserialize<FeatureSwitch>(definition, JsonSerializerOptions.Web);
+            Require(settings is { Enabled: not null, Key: "generation" or "import" or "bulk" }, "catalog.definition");
+            return;
+        }
+        if (kind == "font" && definition != null)
+        {
+            Require(definition is "sans-serif" or "serif" or "monospace", "catalog.definition");
+            return;
+        }
+        if (kind is "background" or "sticker" or "decoration" or "frame" && definition != null)
+        {
+            if (kind == "background") Canvas.CheckColor(definition);
+            else
+            {
+                var element = Found(JsonSerializer.Deserialize<Element>(definition, JsonSerializerOptions.Web));
+                element.Validate();
+                Require(element.Kind == kind && element.Link == null && element.Media == null && element.Qr == null &&
+                    element.SourceField == null && element.Icon?.Length is > 0 and <= 32, "catalog.definition");
+            }
+            return;
+        }
+        if (kind == "space-theme" && definition != null) _ = Theme(definition);
         if (kind is not ("template" or "theme")) return;
         Require(!string.IsNullOrWhiteSpace(definition), "catalog.definition");
         if (kind == "template") _ = Template(definition!);

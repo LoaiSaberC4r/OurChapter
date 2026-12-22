@@ -7,6 +7,8 @@ namespace OurChapter.Infrastructure;
 
 public sealed class SecurityOptions
 {
+    public int SignalMinutes { get; init; } = 30;
+    public int SignalThreshold { get; init; } = 3;
     public int AccessMinutes { get; init; } = 10;
     public int SessionHours { get; init; } = 24;
     public int RememberDays { get; init; } = 30;

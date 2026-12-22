@@ -54,7 +54,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, PrivateSt
                         if (BelowPrintResolution(asset.Width, asset.Height, element.Width * scale, element.Height * scale, high))
                             warn = true;
                         var url = "https://objects.invalid/" + asset.Id;
-                        images[url] = (files.FilePath(asset.Id, high ? heic ? "print" : "original" : "thumb"), mime);
+                        images[url] = (files.FilePath(high ? asset.Id : asset.PreviewKey ?? asset.Id, high ? heic ? "print" : "original" : "thumb"), mime);
                         html.Append("<img src='").Append(url).Append("'>");
                     }
                     else html.Append("▧");
@@ -70,7 +70,12 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, PrivateSt
                 }
                 else html.Append(WebUtility.HtmlEncode(element.PrintFallback ?? element.Text ?? element.Icon ?? (element.Kind switch
                 {
-                    "audio" => "♫", "frame" => "□", "shape" => "■", "placeholder" => "▧", "sticker" => "★", _ => ""
+                    "audio" => "♫",
+                    "frame" => "□",
+                    "shape" => "■",
+                    "placeholder" => "▧",
+                    "sticker" => "★",
+                    _ => ""
                 })));
                 if (element.Link != null) html.Append("</a>");
                 html.Append("</div>");

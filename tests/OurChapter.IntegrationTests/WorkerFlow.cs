@@ -19,5 +19,10 @@ public sealed partial class Flows
         Assert.True(lifetime.ApplicationStarted.IsCancellationRequested);
         await host.StopAsync(Ct);
         Assert.True(lifetime.ApplicationStopped.IsCancellationRequested);
+        using var production = worker::WorkerHost.Create([
+            "--ConnectionStrings:Database", configuration.GetConnectionString("Database")!,
+            "--Storage:Root", app.Root, "--Keys:Path", Path.Combine(app.Root, "keys"),
+            "--Storage:EncryptedVolumes", "false", "--EmailOutbox:Enabled", "false", "--environment", "Production"]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => production.StartAsync(Ct));
     }
 }

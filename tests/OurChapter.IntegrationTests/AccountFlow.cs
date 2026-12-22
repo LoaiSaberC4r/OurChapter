@@ -62,6 +62,14 @@ public sealed partial class Flows
         var totp = new Totp(Base32Encoding.ToBytes(Assert.Single(await Security("setup"))));
         var codes = await Security("enable", totp.ComputeTotp());
         Assert.Equal(10, codes.Distinct().Count());
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+            var user = await db.Users.Where(u => u.Email == email).Select(u => u.Id).SingleAsync(Ct);
+            var values = await db.UserTokens.Where(t => t.UserId == user).Select(t => t.Value).ToListAsync(Ct);
+            Assert.True(values.Count >= 2);
+            Assert.All(values, v => Assert.StartsWith("oc:protected:v1:", v));
+        }
         await LoginWith(null, false);
         await LoginWith(totp.ComputeTotp(), true);
         await LoginWith(codes[0], true);
@@ -70,6 +78,11 @@ public sealed partial class Flows
         await LoginWith(codes[1], false);
         await LoginWith(fresh[0], true);
         await Security("disable", totp.ComputeTotp());
+        await LoginWith(null, true);
+        var replacement = new Totp(Base32Encoding.ToBytes(Assert.Single(await Security("setup"))));
+        var backup = await Security("enable", replacement.ComputeTotp());
+        await LoginWith(backup[0], true);
+        await Security("recover-factor", backup[1]);
         await LoginWith(null, true);
         Assert.False((await c.GetFromJsonAsync<Profile>(Api + "account", Ct))!.TwoFactor);
     }

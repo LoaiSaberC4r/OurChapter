@@ -113,6 +113,18 @@ public sealed partial class Flows
         Assert.False((await a.GetAsync(Api + "memories/" + item.Id, Ct)).IsSuccessStatusCode);
         Assert.True(await db.Spaces.AnyAsync(s => s.Id == space.Id && s.Restricted, Ct));
         Assert.True(await db.Memories.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(m => m.SpaceId == space.Id && m.Id == item.Id && m.Deleted == null, Ct));
+        if (!personal)
+        {
+            var erase = await db.Jobs.SingleAsync(j => j.SpaceId == space.Id && j.Kind == "erase-space", Ct);
+            Assert.True(erase.Due > TimeProvider.System.GetUtcNow().AddDays(29));
+            erase.Due = TimeProvider.System.GetUtcNow();
+            await db.SaveChangesAsync(Ct);
+            await ProcessJobs();
+            await db.Entry(erase).ReloadAsync(Ct);
+            Assert.True(erase.Done, erase.Failure);
+            Assert.False(await db.Memories.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(m => m.SpaceId == space.Id, Ct));
+            Assert.False(await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(m => m.SpaceId == space.Id, Ct));
+        }
     }
 
     [Fact]

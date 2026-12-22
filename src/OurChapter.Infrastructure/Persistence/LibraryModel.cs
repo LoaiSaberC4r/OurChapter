@@ -39,6 +39,14 @@ public sealed partial class OurChapterDbContext
         memory.Property<string>("PhotoKind").HasMaxLength(20).HasComputedColumnSql("CONVERT(nvarchar(20),N'photo')", stored: true);
         b.Entity<MemoryPhoto>().Property<string>("PhotoKind").HasMaxLength(20).HasComputedColumnSql("CONVERT(nvarchar(20),N'photo')", stored: true);
         memory.Property(x => x.Title).HasMaxLength(200);
+        if (Database.IsSqlServer())
+        {
+            memory.Property<string>("TitleKey").HasMaxLength(200).HasComputedColumnSql("CONVERT(nvarchar(200),dbo.SearchKey([Title]))", stored: true);
+            memory.Property<string>("LocationKey").HasComputedColumnSql("dbo.SearchKey(ISNULL([Location],N''))", stored: true);
+            memory.Property<string>("BodyKey").HasComputedColumnSql("dbo.SearchKey(ISNULL([Description],N''))", stored: true);
+            memory.HasIndex("SpaceId", "TitleKey", "Id").HasFilter("[Deleted] IS NULL");
+            b.Entity<Category>().Property<string>("NameKey").HasComputedColumnSql("dbo.SearchKey([Name]+N' '+ISNULL([Arabic],N''))", stored: true);
+        }
         memory.HasIndex(x => new { x.SpaceId, x.Deleted, x.Date, x.Id })
             .IncludeProperties(x => new { x.Title, x.Primary, x.Location, x.Version });
         memory.HasIndex(x => new { x.SpaceId, x.Creator, x.Date });

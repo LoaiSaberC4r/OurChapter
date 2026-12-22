@@ -7,6 +7,7 @@ public sealed class Purge(OurChapterDbContext db, Actor actor, TimeProvider time
     public string Kind => "purge";
     public async Task Run(Job job, CancellationToken ct)
     {
+        Require(!await db.Jobs.AnyAsync(j => j.Kind == "backup" && j.Lease != null && !j.Done, ct), "backup.active", 409);
         var space = Found(await db.Spaces.SingleOrDefaultAsync(x => x.Id == job.SpaceId && !x.Restricted && db.Members.Any(m => m.UserId == job.UserId && m.SpaceId == x.Id && db.Users.Any(u => u.Id == m.UserId && !u.Suspended && !u.ErasureRequested)), ct));
         actor.Bind(job.UserId, Guid.Empty, space.Id, "", "en", "UTC");
         var deletion = Found(await db.Deletions.SingleOrDefaultAsync(x => x.SpaceId == space.Id && x.Id == job.Target && x.Requester == job.UserId, ct));
@@ -25,6 +26,15 @@ public sealed class Purge(OurChapterDbContext db, Actor actor, TimeProvider time
             var parts = await db.Chunks.Where(x => x.AssetId == id).ToListAsync(ct);
             foreach (var part in parts) files.Remove(part.Key, "part");
             db.Chunks.RemoveRange(parts);
+            if (item.PreviewKey.HasValue)
+                db.Jobs.Add(new Job
+                {
+                    Kind = "retire-previews",
+                    Target = item.PreviewKey.Value,
+                    UserId = job.UserId,
+                    SpaceId = job.SpaceId,
+                    Due = time.GetUtcNow()
+                });
             db.Assets.Remove(item);
             db.Jobs.Add(new Job { Kind = "erase", Target = id, UserId = job.UserId, SpaceId = space.Id, Due = time.GetUtcNow() });
         }
@@ -33,6 +43,7 @@ public sealed class Purge(OurChapterDbContext db, Actor actor, TimeProvider time
         else if (deletion.Kind == "memory")
         {
             var memory = await db.Memories.Include(x => x.Categories).Include(x => x.Photos).SingleAsync(x => x.Id == id && x.SpaceId == space.Id && x.Deleted != null, ct);
+            await db.MemoryTags.Where(t => t.SpaceId == space.Id && t.MemoryId == id).ExecuteDeleteAsync(ct);
             db.RemoveRange(memory.Categories); db.RemoveRange(memory.Photos); db.Remove(memory);
         }
         else
@@ -49,8 +60,10 @@ public sealed class Erase(OurChapterDbContext db, IObjects files) : IJobHandler
     public string Kind => "erase";
     public async Task Run(Job job, CancellationToken ct)
     {
+        Require(!await db.Jobs.AnyAsync(j => j.Kind == "backup" && j.Lease != null && !j.Done, ct), "backup.active", 409);
         if (await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(x => x.Id == job.Target, ct) ||
            !await db.Deletions.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(x => x.SpaceId == job.SpaceId && x.Target == job.Target && x.State == "purged" && x.Kind == "media", ct)) return;
-        foreach (var variant in new[] { "original", "sample", "thumb", "play", "print" }) files.Remove(job.Target, variant);
+        await db.Artifacts.Where(x => x.Target == job.Target).ExecuteDeleteAsync(ct);
+        foreach (var variant in new[] { "original", "sample", "thumb", "play", "print", "small", "preview" }) files.Remove(job.Target, variant);
     }
 }

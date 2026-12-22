@@ -100,6 +100,7 @@ internal sealed partial class Accounts(OurChapterDbContext db, UserManager<Accou
         if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(digest), Encoding.ASCII.GetBytes(challenge.Digest)))
         {
             challenge.Attempts++;
+            Record(user.Id, purpose + ".failed");
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             throw Denied();

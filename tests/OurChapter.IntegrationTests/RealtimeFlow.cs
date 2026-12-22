@@ -77,6 +77,33 @@ public sealed partial class Flows
     }
 
     [Fact]
+    public async Task SeparateHostsObserveCommittedMemoryVersions()
+    {
+        await using var firstHost = app.WithWebHostBuilder(_ => { });
+        await using var secondHost = app.WithWebHostBuilder(_ => { });
+        using var a = firstHost.CreateClient();
+        using var b = secondHost.CreateClient();
+        var (_, _, memory) = await WithMemory(a);
+        var invitation = await InvitePartner(a, b);
+        (await b.PostAsJsonAsync(Api + "invitations/accept", invitation, Ct)).EnsureSuccessStatusCode();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        await using var first = await LiveClient.Connect(firstHost.Server, a, limit.Token);
+        await using var second = await LiveClient.Connect(secondHost.Server, b, limit.Token);
+        await first.Join(memory.Id, true, 1);
+        await second.Join(memory.Id, true, 2);
+        await first.Change(memory.Id, "joined", 0);
+        var url = Api + "memories/" + memory.Id;
+        var old = (await a.GetFromJsonAsync<MemoryView>(url, Ct))!;
+        (await a.PutAsJsonAsync(url + "?version=1", old.Content with { Title = "remote" }, Ct)).EnsureSuccessStatusCode();
+        await second.Change(memory.Id, "updated", 2);
+        (await b.PostAsync(Api + "account/sessions/revoke-all", null, Ct)).EnsureSuccessStatusCode();
+        await first.Change(memory.Id, "updated", 2);
+        await first.Change(memory.Id, "left", 0);
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, (await b.GetAsync(url, Ct)).StatusCode);
+    }
+
+    [Fact]
     public async Task LivePartnersSwitchResourcesAndResynchronizeAfterReconnect()
     {
         await using var host = app.WithWebHostBuilder(_ => { });

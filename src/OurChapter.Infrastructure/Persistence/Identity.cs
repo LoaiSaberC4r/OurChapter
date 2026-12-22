@@ -15,6 +15,7 @@ public sealed class Account : IdentityUser<Guid>
 public sealed class Session : Entity
 {
     public Guid UserId { get; init; }
+    public DateTimeOffset? LastActive { get; set; }
     public required string Device { get; init; }
     public DateTimeOffset Created { get; init; }
     public DateTimeOffset Until { get; init; }
@@ -41,6 +42,11 @@ public sealed class Challenge : Entity
 }
 public sealed class Audit : Entity
 {
+    public Guid? SpaceId { get; init; }
+    public string? ResourceType { get; init; }
+    public int? ResourceVersion { get; init; }
+    public string? Fields { get; init; }
+    public string? Correlation { get; init; }
     public Guid UserId { get; init; }
     public Guid? Target { get; init; }
     public required string Action { get; init; }
@@ -63,6 +69,10 @@ public sealed partial class OurChapterDbContext
         b.Entity<Challenge>().Property(x => x.Stamp).IsRowVersion();
         b.Entity<Challenge>().HasIndex(x => new { x.UserId, x.Purpose }).IsUnique().HasFilter("[Closed] = 0");
         b.Entity<Audit>().ToTable("Audit", "governance").HasIndex(x => new { x.UserId, x.At });
+        b.Entity<Audit>().Property(x => x.ResourceType).HasMaxLength(32);
+        b.Entity<Audit>().HasIndex(x => new { x.SpaceId, x.At, x.Id });
+        b.Entity<Audit>().HasIndex(x => new { x.SpaceId, x.ResourceType, x.Target, x.At });
+        ConfigureAdvanced(b);
         ConfigureFeatures(b);
         foreach (var type in b.Model.GetEntityTypes())
         {

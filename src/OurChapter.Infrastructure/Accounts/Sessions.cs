@@ -44,6 +44,7 @@ internal sealed partial class Accounts
         db.Sessions.Add(session);
         Record(user.Id, "login", session.Id);
         await Alert(user, ct);
+        session.LastActive = Now;
         var pair = Pair(session);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -73,6 +74,7 @@ internal sealed partial class Accounts
             await tx.CommitAsync(ct);
             throw Denied();
         }
+        session.LastActive = Now;
         var pair = Pair(session);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -88,6 +90,31 @@ internal sealed partial class Accounts
         item.Revoked = true;
         Record(actor.User, "logout", id);
         await db.SaveChangesAsync(ct);
+    }
+    public async Task RevokeSessions(bool includeCurrent, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        Require(await db.Sessions.AnyAsync(x => x.Id == actor.Session && x.UserId == actor.User && !x.Revoked && x.Until > Now, ct),
+            "auth.denied", 401);
+        await db.Sessions.Where(x => x.UserId == actor.User && !x.Revoked && (includeCurrent || x.Id != actor.Session))
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.Revoked, true), ct);
+        Record(actor.User, includeCurrent ? "sessions.revoked" : "sessions.others");
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+    public async Task<SecuritySummary> Summary(CancellationToken ct)
+    {
+        var user = await Current(ct);
+        var since = Now.AddMinutes(-options.SignalMinutes);
+        var events = await db.Audits.Where(x => x.UserId == actor.User && x.At >= since &&
+            (x.Action == "refresh.reuse" || x.Action == "login.failed" || x.Action == "reset" || x.Action == "reset.failed" || x.Action == "recovery.failed" ||
+             x.Action == "security.denied" || x.Action == "security.rate" || x.Action == "permissions.changed"))
+            .GroupBy(x => x.Action).Select(g => new { g.Key, Total = g.Count() }).ToListAsync(ct);
+        var signals = events.Where(x => x.Key is "refresh.reuse" or "permissions.changed" or "security.rate" ||
+            x.Total >= options.SignalThreshold).Select(x => x.Key).ToArray();
+        return new(actor.Session, user.EmailConfirmed, user.TwoFactorEnabled,
+            await users.CountRecoveryCodesAsync(user), actor.Tenant == null && await db.Members.AnyAsync(x => x.UserId == actor.User, ct),
+            await Devices(ct), await History(ct), signals);
     }
     public async Task<Profile> Profile(CancellationToken ct)
     {
@@ -107,8 +134,8 @@ internal sealed partial class Accounts
         Check(await users.UpdateAsync(user));
     }
     public Task<List<DeviceInfo>> Devices(CancellationToken ct) => db.Sessions.Where(x => x.UserId == actor.User && !x.Revoked && x.Until > Now)
-        .OrderByDescending(x => x.Created).Take(100).Select(x => new DeviceInfo(x.Id, x.Device, x.Created, x.Until, x.Id == actor.Session)).ToListAsync(ct);
-    public Task<List<SecurityEvent>> History(CancellationToken ct) => db.Audits.Where(x => x.UserId == actor.User && !x.Action.StartsWith("shared.")).OrderByDescending(x => x.At)
+        .OrderByDescending(x => x.Created).Take(100).Select(x => new DeviceInfo(x.Id, x.Device, x.Created, x.Until, x.Id == actor.Session, x.LastActive)).ToListAsync(ct);
+    public Task<List<SecurityEvent>> History(CancellationToken ct) => db.Audits.Where(x => x.UserId == actor.User && x.SpaceId == null && !x.Action.StartsWith("shared.") && !x.Action.StartsWith("admin.")).OrderByDescending(x => x.At)
         .Take(100).Select(x => new SecurityEvent(x.Action, x.At)).ToListAsync(ct);
 
     public async Task<string[]> Security(string action, Credentials data, CancellationToken ct)
@@ -116,7 +143,18 @@ internal sealed partial class Accounts
         await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var user = await Current(ct);
         if (user.Suspended || user.ErasureRequested || !await db.Sessions.AnyAsync(s => s.Id == actor.Session && s.UserId == user.Id && !s.Revoked && s.Until > Now, ct)) throw Denied();
-        if (!await users.CheckPasswordAsync(user, TextPassword(data.Password)) || !await SecondFactor(user, data.Code)) throw Denied();
+        if (!await users.CheckPasswordAsync(user, TextPassword(data.Password))) throw Denied();
+        if (action == "recover-factor")
+        {
+            if (!user.TwoFactorEnabled || string.IsNullOrWhiteSpace(data.Code) || !(await users.RedeemTwoFactorRecoveryCodeAsync(user, data.Code)).Succeeded)
+            {
+                Record(user.Id, "recovery.failed");
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                throw Denied();
+            }
+        }
+        else if (!await SecondFactor(user, data.Code)) throw Denied();
         string[] codes = [];
         switch (action)
         {
@@ -134,6 +172,7 @@ internal sealed partial class Accounts
                 Check(await users.SetTwoFactorEnabledAsync(user, true));
                 codes = (await users.GenerateNewTwoFactorRecoveryCodesAsync(user, 10))!.ToArray();
                 break;
+            case "recover-factor":
             case "disable":
                 Require(user.TwoFactorEnabled);
                 Check(await users.SetTwoFactorEnabledAsync(user, false));
@@ -146,8 +185,16 @@ internal sealed partial class Accounts
                 break;
             case "delete":
                 user.ErasureRequested = true;
+                db.Jobs.Add(new Job { Kind = "erase-account", Target = user.Id, UserId = user.Id, Due = Now });
                 var member = await db.Set<Member>().SingleOrDefaultAsync(x => x.UserId == user.Id, ct);
-                if (member != null) (await db.Set<Space>().SingleAsync(x => x.Id == member.SpaceId, ct)).Restrict();
+                if (member != null)
+                {
+                    (await db.Set<Space>().SingleAsync(x => x.Id == member.SpaceId, ct)).Restrict();
+                    foreach (var publication in await db.Publications.Where(p => p.SpaceId == member.SpaceId && p.State != "revoked").ToListAsync(ct))
+                        publication.Revoke();
+                }
+                foreach (var publication in await db.Publications.Where(p => p.UserId == user.Id && p.SpaceId == null).ToListAsync(ct))
+                    publication.Revoke();
                 Check(await users.UpdateAsync(user));
                 break;
             default: throw new Rule("invalid");

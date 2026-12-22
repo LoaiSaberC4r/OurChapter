@@ -17,7 +17,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         if (space == null) return false;
         return kind switch
         {
-            "world" => target == null,
+            "world" or "activity" => target == null,
             "external" => target == Guid.Empty,
             "gallery" => target == space,
             "category" => await db.Categories.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Deleted == null, ct),
@@ -27,9 +27,10 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             _ => false
         };
     }
-    public Task<Receipt> Queue(OutputRequest data, CancellationToken ct) => atomic.Run(async () =>
+    public Task<Receipt> Queue(OutputRequest data, CancellationToken ct) => atomic.Run(() => QueueCore(data, ct), ct);
+    internal async Task<Receipt> QueueCore(OutputRequest data, CancellationToken ct)
     {
-        Require(data.Kind is "personal" or "world" or "memory" or "category" or "pdf");
+        Require(data.Kind is "personal" or "world" or "activity" or "memory" or "category" or "pdf");
         var scope = data.Kind == "personal" ? (Guid?)null : actor.Space;
         Require(await Available(db, scope, data.Kind, data.Target, ct), "missing", 404);
         var existing = await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Operation == data.Operation, ct);
@@ -58,9 +59,9 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         }
         var item = Publication.Queue(actor.User, actor.Session, scope, data.Operation, data.Kind, data.Target, revision, JsonSerializer.Serialize(print), time.GetUtcNow());
         db.Publications.Add(item);
-        db.Jobs.Add(new Job { UserId = actor.User, SpaceId = scope, Kind = "export", Target = item.Id, Due = time.GetUtcNow() });
+        db.Jobs.Add(new Job { UserId = actor.User, SpaceId = scope, Kind = "export", SessionId = actor.Session, OperationId = data.Operation, Target = item.Id, Due = time.GetUtcNow() });
         return new Receipt(item.Id);
-    }, ct);
+    }
     private async Task<Publication> Get(Guid id, CancellationToken ct)
     {
         var item = Found(await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Id == id && (x.SpaceId == null || x.SpaceId == actor.Tenant), ct));
@@ -106,7 +107,8 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         var item = await Resolve(id, ct);
         return new(item.Target, item.Kind, item.Destination);
     }
-    public async Task<Download> Code(Guid id, CancellationToken ct) {
+    public async Task<Download> Code(Guid id, CancellationToken ct)
+    {
         var item = await Resolve(id, ct);
         return new(qr.Encode(id, item.Scale, item.Color), "image/png");
     }

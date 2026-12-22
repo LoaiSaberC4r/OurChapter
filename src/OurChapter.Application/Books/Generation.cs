@@ -1,0 +1,198 @@
+using System.Text.Json;
+using System.Globalization;
+using OurChapter.Application.Library;
+namespace OurChapter.Application.Books;
+
+public sealed record Generate(Guid Operation, string Title, string Strategy, Guid[]? Memories = null, int? Year = null,
+    int? Month = null, Guid? Category = null, DateOnly? From = null, DateOnly? Until = null, string Group = "chronological",
+    string[]? Styles = null, string Size = "A4", bool Landscape = false, Guid? Theme = null, Guid? Book = null, int? Version = null,
+    string? Change = null, Guid? Page = null, string? Chapter = null) : ICommand;
+public sealed record AcceptProposal(Guid Job, Guid Operation, int Index, Guid? Book = null) : ICommand;
+public sealed record Proposal(string Style, Design Design, Warning[] Warnings);
+public sealed record Proposals(Selection[] Sources, Selection[] Media, Proposal[] Choices);
+public sealed record GenerationLimits(int MaximumProposals);
+public sealed record GenerationPreview(int Memories, int[] Pages, Selection[] Sources);
+
+public sealed class GenerationValidator : AbstractValidator<Generate>
+{
+    public GenerationValidator()
+    {
+        RuleFor(x => x.Operation).NotEmpty();
+        RuleFor(x => x.Title).NotEmpty().MaximumLength(200);
+        RuleFor(x => x.Size).Must(x => x is "A4" or "A5" or "square");
+        RuleFor(x => x.Group).Must(x => x is "year" or "month" or "category" or "location" or "chronological" or "manual");
+        RuleFor(x => x.Styles).Must(x => x == null || x.Length is > 0 and <= 3 && x.Distinct().Count() == x.Length &&
+            x.All(s => s is "balanced" or "compact" or "photoFirst" or "storyFirst"));
+        RuleFor(x => x.Memories).Must(ids => ids == null || ids.Length is > 0 and <= 500 && !ids.Contains(Guid.Empty));
+        RuleFor(x => x.Strategy).Must((x, strategy) => strategy switch
+        {
+            "year" => x.Year is >= 1 and <= 9999,
+            "month" => x.Year is >= 1 and <= 9999 && x.Month is >= 1 and <= 12,
+            "category" => x.Category.HasValue,
+            "dateRange" => x.From <= x.Until,
+            "anniversary" => x.From.HasValue,
+            "selectedMemories" => x.Memories != null,
+            "completeJourney" or "favorites" => true,
+            _ => false
+        });
+        RuleFor(x => x.Change).Must((r, change) => r.Book.HasValue ? r.Version > 0 && (change switch
+        {
+            "cover" or "layout" => true,
+            "theme" => r.Theme.HasValue,
+            "page" or "photos" => r.Page.HasValue,
+            "chapter" => !string.IsNullOrWhiteSpace(r.Chapter),
+            _ => false
+        }) : change == null);
+    }
+}
+
+public sealed class Generation(IStore db, Actor actor, Operations operations, TimeProvider clock, GenerationLimits limits)
+    : IHandler<Generate, Receipt>, IHandler<AcceptProposal, Receipt>
+{
+    public async Task<Receipt> Handle(Generate input, CancellationToken ct)
+    {
+        Require((input.Styles?.Length ?? 1) <= limits.MaximumProposals);
+        var (row, replay) = await operations.Start(input.Operation, "generation", input, ct, true, TimeSpan.FromDays(1));
+        if (!replay)
+        {
+            if (input.Book.HasValue) await Editable(input, ct);
+            operations.Enqueue(row);
+        }
+        return new(row.Id);
+    }
+    private async Task<Book> Editable(Generate input, CancellationToken ct)
+    {
+        var book = Found(await db.Books.SingleOrDefaultAsync(b => b.Id == input.Book && b.SpaceId == actor.Space && b.Deleted == null, ct));
+        book.Expect(input.Version ?? 0);
+        Require(!book.Final, "book.state", 409);
+        return book;
+    }
+
+    public async Task<Proposals> Compose(Generate r, CancellationToken ct)
+    {
+        var space = actor.Space;
+        Require((r.Styles?.Length ?? 1) <= limits.MaximumProposals);
+        var ids = r.Memories?.Distinct().ToArray() ?? [];
+        var memories = db.Memories.Where(m => m.SpaceId == space && m.Deleted == null);
+        memories = r.Strategy switch
+        {
+            "year" => memories.Where(m => m.Date.Year == r.Year),
+            "month" => memories.Where(m => m.Date.Year == r.Year && m.Date.Month == r.Month),
+            "dateRange" => memories.Where(m => m.Date >= r.From && m.Date <= r.Until),
+            "anniversary" => memories.Where(m => m.Date.Month == r.From!.Value.Month && m.Date.Day == r.From.Value.Day),
+            "category" => memories.Where(m => m.Categories.Any(c => c.CategoryId == r.Category &&
+                db.Categories.Any(a => a.Id == c.CategoryId && a.SpaceId == space && !a.Hidden && a.Deleted == null))),
+            "favorites" => memories.Where(m => db.Interactions.Any(i => i.Target == m.Id && i.Resource == "memory" &&
+                i.SpaceId == space && (i.Kind == "shared-favorite" || i.Kind == "favorite" && i.UserId == actor.User))),
+            "selectedMemories" => memories.Where(m => ids.Contains(m.Id)),
+            "completeJourney" => memories,
+            _ => throw new Rule("invalid")
+        };
+        var selected = await memories.OrderBy(m => m.Date).ThenBy(m => m.Id).Take(501)
+            .Include(m => m.Photos).ToListAsync(ct);
+        var selectedIds = selected.Select(m => m.Id).ToArray();
+        await db.Memories.Where(m => m.SpaceId == space && selectedIds.Contains(m.Id)).Include(m => m.Categories).LoadAsync(ct);
+        Require(selected.Count > 0 && (r.Strategy != "selectedMemories" || selected.Count == ids.Length), "missing", 404);
+        Require(selected.Count <= 500, "book.limit", 409);
+        if (r.Group == "manual") selected = selected.OrderBy(m => Array.IndexOf(ids, m.Id)).ToList();
+        var categories = selected.SelectMany(m => m.Categories.Select(c => c.CategoryId)).Distinct().ToArray();
+        var labels = await db.Categories.Where(c => c.SpaceId == space && categories.Contains(c.Id) && c.Deleted == null && !c.Hidden)
+            .ToDictionaryAsync(c => c.Id, c => actor.Language == "ar" ? c.Arabic ?? c.Name : c.Name, ct);
+        var photoIds = selected.SelectMany(m => m.Photos.Select(p => p.AssetId)).Distinct().ToArray();
+        var photos = await db.Assets.AsNoTracking().Where(a => a.SpaceId == space && a.Scope == "shared" && a.Kind == "photo" &&
+            a.Deleted == null && a.State == "ready" && photoIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
+        Require(photos.Count == photoIds.Length, "media.unavailable", 404);
+        Palette? palette = null;
+        if (r.Theme.HasValue)
+        {
+            var json = Found(await db.Catalog.Where(c => c.Id == r.Theme && c.Kind == "theme" && c.Published).Select(c => c.Definition).SingleOrDefaultAsync(ct));
+            palette = JsonSerializer.Deserialize<Palette>(json, JsonSerializerOptions.Web);
+        }
+        var current = r.Book.HasValue ? Design.Parse((await Editable(r, ct)).Snapshot) : null;
+        var proposals = new List<Proposal>();
+        foreach (var style in r.Styles ?? ["balanced"])
+        {
+            ct.ThrowIfCancellationRequested();
+            var design = Composer.Build(r, selected, labels, photos, style, actor.Language, palette, current);
+            await Studio.Validate(db, actor, design, ct);
+            proposals.Add(new(style, design, await Quality(design, ct)));
+        }
+        var references = proposals.SelectMany(p => p.Design.MediaIds()).Distinct().ToArray();
+        var media = await db.Assets.Where(a => a.SpaceId == space && a.Scope == "shared" && a.State == "ready" &&
+            a.Deleted == null && references.Contains(a.Id)).Select(a => new Selection(a.Id, a.Version)).ToArrayAsync(ct);
+        Require(media.Length == references.Length, "media.unavailable", 404);
+        return new(selected.Select(m => new Selection(m.Id, m.Version)).ToArray(), media, proposals.ToArray());
+    }
+    public async Task<Warning[]> Quality(Design design, CancellationToken ct)
+    {
+        var warnings = new List<Warning>();
+        var ids = design.MediaIds().ToArray();
+        var assets = await db.Assets.Where(a => a.SpaceId == actor.Space && a.Scope == "shared" && a.Deleted == null &&
+            a.State == "ready" && ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
+        foreach (var id in ids.Except(assets.Keys)) warnings.Add(new("media.missing", id));
+        var (w, h) = design.Size switch { "A5" => (148, 210), "square" => (210, 210), _ => (210, 297) };
+        if (design.Landscape) (w, h) = (h, w);
+        foreach (var page in design.Pages)
+        {
+            foreach (var e in page.Elements)
+            {
+                if (e.X < 0 || e.Y < 0 || e.X + e.Width > page.Width || e.Y + e.Height > page.Height)
+                    warnings.Add(new("canvas.bounds", e.Id));
+                if (e.Kind == "placeholder") warnings.Add(new("media.missing", e.Id));
+                if (e.Kind == "photo" && assets.TryGetValue(e.Media!.Value, out var a) &&
+                    Math.Max(a.Width * page.Width / (e.Width * w), a.Height * page.Height / (e.Height * h)) * 25.4 < 300)
+                    warnings.Add(new("print.resolution", e.Id));
+                if (e.Kind == "text" && e.Text is string text && Composer.Split(text, e.Width, e.Height, e.FontSize).Skip(1).Any())
+                    warnings.Add(new("text.overflow", e.Id));
+                if (e.Kind is "photo" or "text" && page.Elements.Any(other => other.Id != e.Id && other.Layer <= e.Layer && other.Kind is "photo" or "text" &&
+                    other.X < e.X + e.Width && other.X + other.Width > e.X && other.Y < e.Y + e.Height && other.Y + other.Height > e.Y))
+                    warnings.Add(new("canvas.overlap", e.Id));
+            }
+        }
+        return warnings.ToArray();
+    }
+
+    public async Task Check(Operation row, Proposals proposals, CancellationToken ct)
+    {
+        Require(row.Expires > clock.GetUtcNow(), "proposal.expired", 409);
+        var spec = JsonSerializer.Deserialize<Generate>(row.Parameters!)!;
+        if (spec.Book.HasValue && row.Result == null) await Editable(spec, ct);
+        var ids = proposals.Sources.Select(s => s.Id).ToArray();
+        var assets = proposals.Media.Select(s => s.Id).ToArray();
+        var visible = await db.Memories.Where(m => m.SpaceId == actor.Space && m.Deleted == null && ids.Contains(m.Id)).ToDictionaryAsync(m => m.Id, m => m.Version, ct);
+        var media = await db.Assets.Where(a => a.SpaceId == actor.Space && a.Scope == "shared" && a.State == "ready" &&
+            a.Deleted == null && assets.Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => a.Version, ct);
+        Require(proposals.Sources.All(x => visible.GetValueOrDefault(x.Id) == x.Version) &&
+            proposals.Media.All(x => media.GetValueOrDefault(x.Id) == x.Version), "proposal.stale", 409);
+    }
+    public async Task<Proposals> Read(Guid id, CancellationToken ct)
+    {
+        var row = await operations.Get(id, "generation", ct);
+        var result = JsonSerializer.Deserialize<Proposals>(Found(row.Output))!;
+        await Check(row, result, ct);
+        return result;
+    }
+    public async Task<Receipt> Handle(AcceptProposal input, CancellationToken ct)
+    {
+        var (receipt, replay) = await operations.Start(input.Operation, "accept", input, ct);
+        if (replay) return new(receipt.Result!.Value, receipt.ResultVersion!.Value);
+        var row = await operations.Get(input.Job, "generation", ct);
+        Require(row.Result == null && row.Output != null, "conflict", 409);
+        var spec = JsonSerializer.Deserialize<Generate>(row.Parameters!)!;
+        Require(input.Book == spec.Book);
+        var proposals = await Read(input.Job, ct);
+        Require(input.Index >= 0 && input.Index < proposals.Choices.Length);
+        var design = proposals.Choices[input.Index].Design;
+        await Studio.Validate(db, actor, design, ct);
+        var book = spec.Book.HasValue ? await Editable(spec, ct) : Book.Draft(actor.Space, design);
+        if (!spec.Book.HasValue) db.Books.Add(book);
+        var revision = spec.Book.HasValue ? book.Save(spec.Version!.Value, actor.User, input.Operation, design)
+            : book.Record(actor.User, input.Operation, "draft");
+        book.Stamp(clock.GetUtcNow(), !spec.Book.HasValue);
+        db.Revisions.Add(revision);
+        await Journey.Activity.Partner(db, actor, "book", book.Id, clock.GetUtcNow(), ct);
+        row.Finish(book.Id, book.Version);
+        receipt.Finish(book.Id, book.Version);
+        return new(book.Id, book.Version);
+    }
+}

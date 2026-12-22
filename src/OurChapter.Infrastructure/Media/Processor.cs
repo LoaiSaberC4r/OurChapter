@@ -11,6 +11,8 @@ namespace OurChapter.Infrastructure.Media;
 public sealed class Processor(OurChapterDbContext db, PrivateStorage files, IConfiguration config, TimeProvider time, StorageLimits limits) : StagedJob(files)
 {
     private sealed record Metadata(int Width, int Height, string Digest, double? Seconds, DateTimeOffset? Captured);
+    private MediaDetails? details;
+    private long? imageHash;
     private Metadata? result;
     public override string Kind => "media";
     private IQueryable<Asset> Current(Job job) => db.Assets.IgnoreQueryFilters(["ActorVisibility"]).Where(x =>
@@ -19,6 +21,8 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
     public override async Task Run(Job job, CancellationToken ct)
     {
         result = null;
+        imageHash = null;
+        details = new(time.GetUtcNow());
         var asset = await Current(job).AsNoTracking().SingleOrDefaultAsync(ct);
         if (asset == null) return;
         await Authorize(job, ct);
@@ -68,7 +72,7 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
                 _ => "mov"
             };
             string[] source = ["-v", "error", "-max_alloc", "134217728", "-protocol_whitelist", "file", "-f", format, "-i", path];
-            using var metadata = JsonDocument.Parse(await Execute("ffprobe", [.. source, "-show_entries", "stream=codec_type,width,height,codec_name:format=duration:format_tags=creation_time", "-of", "json"], ct));
+            using var metadata = JsonDocument.Parse(await Execute("ffprobe", [.. source, "-show_entries", "stream=codec_type,width,height,codec_name,sample_rate,channels,avg_frame_rate:format=duration,bit_rate:format_tags=creation_time", "-of", "json"], ct));
             var audio = asset.Kind == "audio";
             var stream = metadata.RootElement.GetProperty("streams").EnumerateArray().First(x => x.GetProperty("codec_type").GetString() == (audio ? "audio" : "video"));
             var properties = metadata.RootElement.GetProperty("format");
@@ -87,12 +91,23 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
                 height = stream.GetProperty("height").GetInt32();
                 Require(width > 0 && height > 0 && (long)width * height <= 60_000_000, "media.pixels");
             }
+            details = Inspection.Metadata(metadata.RootElement, path, asset.Kind, time.GetUtcNow());
             var variant = audio ? "sample" : "thumb";
-            string[] output = audio ? ["-vn", "-t", "30", "-f", "mp3"] : ["-frames:v", "1", "-vf", "scale=640:640:force_original_aspect_ratio=decrease", "-c:v", "mjpeg", "-f", "image2"];
-            await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, .. output, Files.FilePath(Stage(variant), "tmp")], ct);
+            string[] output = audio ? ["-vn", "-t", "30", "-f", "mp3"] : ["-frames:v", "1", "-vf", Inspection.Scale(limits.Thumbnail), "-c:v", "mjpeg", "-f", "image2"];
+            await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", .. output, Files.FilePath(Stage(variant), "tmp")], ct);
+            if (!audio)
+            {
+                if (asset.Kind == "photo") imageHash = await Inspection.Hash(source, Files, ct);
+                foreach (var (name, size) in new[] { ("small", limits.Small), ("preview", limits.Preview) })
+                {
+                    if (Math.Max(width, height) <= (name == "small" ? limits.Small : limits.Thumbnail)) continue;
+                    await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", "-frames:v", "1",
+                        "-vf", Inspection.Scale(size), "-c:v", "mjpeg", "-f", "image2", Files.FilePath(Stage(name), "tmp")], ct);
+                }
+            }
             if (asset.Mime == "image/heic")
             {
-                await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg",
+                await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg",
                     "-f", "image2", Files.FilePath(Stage("print"), "tmp")], ct);
             }
             if (asset.Kind is "audio" or "video")
@@ -120,14 +135,26 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
                 .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
         }
         if (existing.HasValue) asset.Reuse(existing.Value);
-        else asset.Process(result.Width, result.Height, result.Digest, result.Seconds, result.Captured);
-        db.Jobs.Add(new Job { Kind = "parts", Target = asset.Id, UserId = asset.UserId, SpaceId = asset.SpaceId,
-            Due = time.GetUtcNow().AddHours(existing.HasValue ? 0 : 1) });
+        else
+        {
+            asset.Describe(details!, imageHash);
+            asset.Process(result.Width, result.Height, result.Digest, result.Seconds, result.Captured);
+        }
+        db.Jobs.Add(new Job
+        {
+            Kind = "parts",
+            Target = asset.Id,
+            UserId = asset.UserId,
+            SpaceId = asset.SpaceId,
+            Due = time.GetUtcNow().AddHours(existing.HasValue ? 0 : 1)
+        });
         return !existing.HasValue;
     }
 
     private async Task Authorize(Job job, CancellationToken ct)
     {
+        Require(job.SessionId == null || await db.Sessions.AnyAsync(s => s.Id == job.SessionId && s.UserId == job.UserId &&
+            !s.Revoked && s.Until > time.GetUtcNow(), ct), "auth.denied", 403);
         Require(await db.Users.AnyAsync(x => x.Id == job.UserId && !x.ErasureRequested && !x.Suspended, ct), "auth.denied", 403);
         Require(job.SpaceId == null || await db.Members.AnyAsync(x => x.UserId == job.UserId && x.SpaceId == job.SpaceId &&
             db.Spaces.Any(s => s.Id == x.SpaceId && !s.Restricted), ct), "auth.denied", 403);
@@ -152,7 +179,7 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
         _ => false
     };
 
-    private async Task Scan(Stream input, CancellationToken ct)
+    internal async Task Scan(Stream input, CancellationToken ct)
     {
         using var client = new TcpClient();
         await client.ConnectAsync(config["Scanner:Host"] ?? throw new InvalidOperationException("Set Scanner:Host"), config.GetValue("Scanner:Port", 3310), ct);
@@ -171,10 +198,10 @@ public sealed class Processor(OurChapterDbContext db, PrivateStorage files, ICon
         Require(result.AsSpan().SequenceEqual("stream: OK\0"u8), "media.quarantined");
     }
 
-    private static async Task<string> Execute(string name, string[] args, CancellationToken ct)
+    internal static async Task<string> Execute(string name, string[] args, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromMinutes(6));
+        if (name == "ffprobe") limit.CancelAfter(TimeSpan.FromSeconds(90));
         var info = new ProcessStartInfo(name) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var arg in args) info.ArgumentList.Add(arg);
         using var process = Process.Start(info)!;

@@ -22,7 +22,14 @@ public sealed class Reminders(OurChapterDbContext db, TimeProvider clock)
             {
                 var zone = TimeZoneInfo.FindSystemTimeZoneById(user.Zone);
                 var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
-                foreach (var day in new[] { today.AddDays(-1), today })
+                var checkpoint = await db.Set<ReminderCheckpoint>().FindAsync([user.Id], ct);
+                if (checkpoint == null)
+                {
+                    checkpoint = new ReminderCheckpoint { UserId = user.Id, Day = today.AddDays(-2) };
+                    db.Add(checkpoint);
+                }
+                var first = checkpoint.Day < today.AddDays(-2) ? checkpoint.Day.AddDays(1) : today.AddDays(-1);
+                for (var day = first; day <= today && day < first.AddDays(31); day = day.AddDays(1))
                 {
                     async Task Schedule(string kind)
                     {
@@ -34,6 +41,7 @@ public sealed class Reminders(OurChapterDbContext db, TimeProvider clock)
                     if (!user.Muted.Contains("rediscovery") && await db.Memories.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(m =>
                         m.SpaceId == user.SpaceId && m.Deleted == null && m.Date.Year < day.Year && m.Date.Month == day.Month && m.Date.Day == day.Day, ct))
                         await Schedule("rediscovery");
+                    if (day > checkpoint.Day) checkpoint.Day = day;
                 }
             }
             await db.SaveChangesAsync(ct);

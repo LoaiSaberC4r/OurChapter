@@ -162,9 +162,21 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<int>("Attempts")
                         .HasColumnType("int");
 
+                    b.Property<bool>("CancelRequested")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("Cancelled")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset?>("Completed")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("Correlation")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("Created")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<bool>("Done")
                         .HasColumnType("bit");
@@ -175,12 +187,34 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Failed")
                         .HasColumnType("bit");
 
+                    b.Property<string>("Failure")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
 
                     b.Property<Guid?>("Lease")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("MaxAttempts")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("OperationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Progress")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("RestoreAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("Retired")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("SessionId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid?>("SpaceId")
@@ -191,6 +225,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("rowversion");
+
+                    b.Property<DateTimeOffset?>("Started")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<Guid>("Target")
                         .HasColumnType("uniqueidentifier");
@@ -204,6 +241,8 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("Done", "Failed", "Due");
+
+                    b.HasIndex("Kind", "Lease", "Due");
 
                     b.ToTable("Jobs", "system");
                 });
@@ -246,8 +285,17 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("DuplicateOf")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateOnly?>("FilenameDate")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("HashVersion")
+                        .HasColumnType("int");
+
                     b.Property<int>("Height")
                         .HasColumnType("int");
+
+                    b.Property<long?>("ImageHash")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("Kind")
                         .IsRequired()
@@ -257,9 +305,15 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastActivity")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("Metadata")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Mime")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("PreviewKey")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<long>("Received")
                         .HasColumnType("bigint");
@@ -478,6 +532,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("NameKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey([Name]+N' '+ISNULL([Arabic],N''))", true);
+
                     b.Property<int>("Position")
                         .HasColumnType("int");
 
@@ -676,6 +735,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("BodyKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey(ISNULL([Description],N''))", true);
+
                     b.Property<DateTimeOffset?>("Created")
                         .HasColumnType("datetimeoffset");
 
@@ -705,6 +769,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("Location")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("LocationKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey(ISNULL([Location],N''))", true);
+
                     b.Property<string>("PhotoKind")
                         .ValueGeneratedOnAddOrUpdate()
                         .HasMaxLength(20)
@@ -726,6 +795,12 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<string>("TitleKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)")
+                        .HasComputedColumnSql("CONVERT(nvarchar(200),dbo.SearchKey([Title]))", true);
+
                     b.Property<DateTimeOffset?>("Updated")
                         .HasColumnType("datetimeoffset");
 
@@ -738,6 +813,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.HasIndex("Primary");
 
                     b.HasIndex("SpaceId", "Creator", "Date");
+
+                    b.HasIndex("SpaceId", "TitleKey", "Id")
+                        .HasFilter("[Deleted] IS NULL");
 
                     b.HasIndex("SpaceId", "Deleted", "Date", "Id");
 
@@ -798,6 +876,26 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("Photos", "memories");
                 });
 
+            modelBuilder.Entity("OurChapter.Domain.MemoryTag", b =>
+                {
+                    b.Property<Guid>("MemoryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("TagId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("MemoryId", "TagId");
+
+                    b.HasIndex("SpaceId", "MemoryId");
+
+                    b.HasIndex("SpaceId", "TagId");
+
+                    b.ToTable("MemoryTags", "memories");
+                });
+
             modelBuilder.Entity("OurChapter.Domain.Notice", b =>
                 {
                     b.Property<Guid>("Id")
@@ -834,6 +932,107 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("Notices", "notifications");
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.Operation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("Created")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("Expires")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid>("Key")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Output")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Parameters")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("Result")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("ResultVersion")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("SpaceId", "UserId", "Key")
+                        .IsUnique();
+
+                    b.ToTable("Operations", "system");
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.OperationItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Expected")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Input")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Outcome")
+                        .IsConcurrencyToken()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid?>("Result")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("ResultVersion")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("Source")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OperationId", "Source")
+                        .IsUnique();
+
+                    b.HasIndex("SpaceId", "OperationId");
+
+                    b.HasIndex("OperationId", "Outcome", "Id");
+
+                    b.ToTable("OperationItems", "system");
                 });
 
             modelBuilder.Entity("OurChapter.Domain.PrivacyCase", b =>
@@ -1074,6 +1273,43 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("Support", "administration");
                 });
 
+            modelBuilder.Entity("OurChapter.Domain.Tag", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("Author")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("Created")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Normalized")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SpaceId", "Normalized")
+                        .IsUnique();
+
+                    b.ToTable("Tags", "memories");
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Email.EmailOutboxMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1286,6 +1522,63 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("AspNetUsers", "identity");
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Artifact", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("Bytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("Created")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Digest")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Fault")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("Lease")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Published")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("Target")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("Temporary")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Variant")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTimeOffset?>("Verified")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Published", "Verified");
+
+                    b.HasIndex("Target", "Variant")
+                        .IsUnique()
+                        .HasFilter("[Published] = 1");
+
+                    b.HasIndex("JobId", "Lease", "Temporary")
+                        .IsUnique();
+
+                    b.ToTable("Artifacts", "media");
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Audit", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1299,6 +1592,22 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("At")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("Correlation")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Fields")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ResourceType")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<int?>("ResourceVersion")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid?>("Target")
                         .HasColumnType("uniqueidentifier");
 
@@ -1308,6 +1617,10 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("UserId", "At");
+
+                    b.HasIndex("SpaceId", "At", "Id");
+
+                    b.HasIndex("SpaceId", "ResourceType", "Target", "At");
 
                     b.ToTable("Audit", "governance");
                 });
@@ -1360,6 +1673,95 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("Challenges", "identity");
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.DailyUsage", b =>
+                {
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date");
+
+                    b.Property<long>("Artifacts")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Derivatives")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Originals")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Referenced")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Retained")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Temporary")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("SpaceId", "UserId", "Day");
+
+                    b.ToTable("Usage", "media");
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.LiveMember", b =>
+                {
+                    b.Property<Guid>("Instance")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Connection")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTimeOffset>("Expires")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Memory")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("Session")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("Target")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Instance", "Connection");
+
+                    b.HasIndex("Expires");
+
+                    b.HasIndex("Session");
+
+                    b.HasIndex("SpaceId", "Target", "Expires");
+
+                    b.ToTable("Presence", "collaboration");
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Orphan", b =>
+                {
+                    b.Property<Guid>("ObjectId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Variant")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTimeOffset>("Seen")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("ObjectId", "Variant");
+
+                    b.ToTable("Orphans", "media");
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Refresh", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1386,6 +1788,56 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("Refresh", "identity");
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.ReminderCheckpoint", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("Day")
+                        .IsConcurrencyToken()
+                        .HasColumnType("date");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("ReminderCheckpoints", "journey");
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.SavedSearch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Filter")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("Updated")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("SpaceId", "UserId", "Updated");
+
+                    b.ToTable("SavedSearches", "memories");
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Session", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1398,6 +1850,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("Device")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTimeOffset?>("LastActive")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<bool>("Revoked")
                         .HasColumnType("bit");
@@ -1419,6 +1874,30 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("Sessions", "identity");
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.StagedPart", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("Expires")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("Preview")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Expires");
+
+                    b.HasIndex("SpaceId", "Preview");
+
+                    b.ToTable("StagedParts", "media");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>
@@ -1594,12 +2073,72 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("OurChapter.Domain.MemoryTag", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Memory", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "MemoryId")
+                        .HasPrincipalKey("SpaceId", "Id")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("OurChapter.Domain.Tag", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "TagId")
+                        .HasPrincipalKey("SpaceId", "Id")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.Operation", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("OurChapter.Infrastructure.Persistence.Account", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.OperationItem", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Operation", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "OperationId")
+                        .HasPrincipalKey("SpaceId", "Id")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("OurChapter.Domain.Revision", b =>
                 {
                     b.HasOne("OurChapter.Domain.Book", null)
                         .WithMany()
                         .HasForeignKey("SpaceId", "BookId")
                         .HasPrincipalKey("SpaceId", "Id")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.Tag", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Artifact", b =>
+                {
+                    b.HasOne("OurChapter.Application.Job", null)
+                        .WithMany()
+                        .HasForeignKey("JobId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });
@@ -1613,6 +2152,15 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.LiveMember", b =>
+                {
+                    b.HasOne("OurChapter.Infrastructure.Persistence.Session", null)
+                        .WithMany()
+                        .HasForeignKey("Session")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Refresh", b =>
                 {
                     b.HasOne("OurChapter.Infrastructure.Persistence.Session", null)
@@ -1622,11 +2170,45 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.ReminderCheckpoint", b =>
+                {
+                    b.HasOne("OurChapter.Infrastructure.Persistence.Account", null)
+                        .WithOne()
+                        .HasForeignKey("OurChapter.Infrastructure.Persistence.ReminderCheckpoint", "UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.SavedSearch", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("OurChapter.Infrastructure.Persistence.Account", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Session", b =>
                 {
                     b.HasOne("OurChapter.Infrastructure.Persistence.Account", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.StagedPart", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Operation", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "Preview")
+                        .HasPrincipalKey("SpaceId", "Id")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });

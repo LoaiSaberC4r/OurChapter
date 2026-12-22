@@ -80,9 +80,24 @@ public sealed partial class Flows
             for (int j = 0; j < 20; j++) samples.Add(await Measure(paths[i]));
             Report(labels[i], samples);
         }
+        foreach (var path in new[] { "search?q=" + Uri.EscapeDataString("ذكرى"), "activities" })
+        {
+            await Measure(path);
+            var samples = new List<double>();
+            for (var i = 0; i < 20; i++) samples.Add(await Measure(path));
+            Report(path.Split('?')[0], samples);
+        }
         var concurrent = new List<double>();
         for (int i = 0; i < 10; i++) concurrent.AddRange(await Task.WhenAll(paths.Skip(1).Select(Measure)));
         Report("five-parallel", concurrent);
+        var chosen = await db.Memories.Where(m => m.SpaceId == space.Id).OrderBy(m => m.Date).Take(100).Select(m => m.Id).ToArrayAsync(Ct);
+        var compose = Stopwatch.StartNew();
+        var generated = await Create(client, "books/generation/jobs", new Application.Books.Generate(Guid.NewGuid(), "100 memories",
+            "selectedMemories", chosen, Styles: ["photoFirst"]));
+        await ProcessJobs();
+        var proposal = await client.GetFromJsonAsync<Application.Books.Proposals>(Api + $"books/generation/jobs/{generated.Id}/proposals", Ct);
+        Assert.Equal(101, Assert.Single(proposal!.Choices).Design.Pages.Count(p => p.Elements.Any(e => e.Kind == "photo")));
+        results.Add("compose-100-memories-ms " + compose.ElapsedMilliseconds);
         var job = await Create(client, "exports", new OutputRequest(Guid.NewGuid(), "pdf", book.Id));
         var timer = Stopwatch.StartNew();
         await ProcessJobs();
