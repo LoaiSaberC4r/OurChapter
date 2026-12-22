@@ -19,6 +19,12 @@ One OurChapterDbContext uses SQL Server with Identity and explicit per-module co
 | 20261221155227 GalleryProjection | Covering index for tenant, deletion state, date and UUID order |
 | 20261221160357 BookActivityTimes | Creation and edit times for new book operations. Historical values remain nullable |
 | 20261222094248 BookRedoTrail | Nullable list of further redo revision numbers. The current redo number and stored revision snapshots are preserved |
+| 20261222123329 WorkerAndLibrary | Job control, operation receipts and results, normalized tags, saved filters, audit columns, artifact journal and reminder checkpoints. The backfill preserves embedded strings and deduplicates normalized associations. |
+| 20261222123932 MediaAndPresence | Extracted media metadata, image hashes, session and shared presence data |
+| 20261222124621 StorageAccounting | Daily usage and orphan observations |
+| 20261222124907 ImportStaging | Private preview chunks and expiry |
+| 20261222130650 RecoveryBoundary | Optional UTC recovery point and backup retirement timestamp |
+| 20261222130840 SearchProjection | Persisted normalized title, location, body and category name with a filtered tenant and title index |
 
 TenantPhotos narrows the asset kind to 20 characters. The known values are photo, video, audio and attachment. Review out-of-band data before any existing database upgrade. Two manually authored foreign keys use a stored computed discriminator and unique index because a personal asset has a nullable tenant and EF alternate keys cannot represent it. Keep these constraints during future schema changes.
 

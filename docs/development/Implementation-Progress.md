@@ -1,5 +1,9 @@
 # OurChapter implementation progress
 
+## OC-MASTER-003
+
+See the [implementation and verification report](OC-MASTER-003.md), [requirement traceability](Requirement-Traceability.md), [decision log](../business/Decisions.md) and [runbook](Runbook.md). This release extends the existing API and worker on the merged master baseline. D16–D27 supersede the previous open policy questions. The records below describe earlier revisions.
+
 ## OC-MASTER-002
 
 Continue on [PR 1](https://github.com/LoaiSaberC4r/OurChapter/pull/1) from 38757c5. See the [module report, measurements and acceptance checklist](OC-MASTER-002.md), [requirement traceability](Requirement-Traceability.md) and [command and query ADR](../adr/002-Command-and-query-boundaries.md). The previous report below is retained for historical comparison. Its missing-source assumptions, limits and verification figures have been superseded.
