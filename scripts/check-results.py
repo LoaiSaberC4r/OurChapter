@@ -15,7 +15,7 @@ for path in files:
         raise SystemExit(f"{path.name}: {len(cases)} cases, incomplete: {failed}. Check OC_* prerequisites in Runbook.md")
     print(path.name, len(cases), "passed")
 root = Path(os.environ["OC_REPORT_DIR"])
-for report in ("history.log", "load.log", "processing.log", "print.log", "print.sample", "browse.xml", "limits.log", "search-io.log"):
+for report in ("history.log", "load.log", "processing.log", "print.log", "print.sample", "browse.xml", "limits.log", "search-io.log", "archive.log"):
     if not (root / report).is_file():
         raise SystemExit("Missing full verification output: " + report)
 load = (root / "load.log").read_text()

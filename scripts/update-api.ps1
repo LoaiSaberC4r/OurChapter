@@ -63,6 +63,8 @@ $rows = foreach ($path in $spec.paths.Keys | Sort-Object) {
         if ($verb -eq 'put' -and $path -match '/uploads/') {$body = "bytes (id, offset)"}
         if ($verb -eq 'post' -and $path -eq '/api/v1/imports') {$body = "bytes (operation, format)"}
         if ($verb -eq 'get' -and $path -match '(/download|/image|/media/\{id\}|/media/\{file\})$') {$output = "stream"}
+        if ($path -eq '/api/v1/categories/default-image') {$output = "image/svg+xml"}
+        if ($op.responses.Contains("206")) {$status = "200/206"}
         "| $($verb.ToUpperInvariant()) | $path | $access | $body | $status $output |"
     }
 }

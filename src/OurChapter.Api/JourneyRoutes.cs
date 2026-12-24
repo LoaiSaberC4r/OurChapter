@@ -11,7 +11,8 @@ public static class JourneyRoutes
         capsule.MapGet("/", (Capsules h, CancellationToken ct) => h.List(ct));
         capsule.MapPost("/{id:guid}/seal", (Guid id, int version, Capsules h, CancellationToken ct) => h.Seal(id, version, ct));
         capsule.MapGet("/{id:guid}/contents", (Guid id, Capsules h, CancellationToken ct) => h.Open(id, ct));
-        capsule.MapGet("/{id:guid}/media/{file:guid}", async (Guid id, Guid file, Capsules h, CancellationToken ct) => LibraryRoutes.File(await h.Read(id, file, ct)));
+        capsule.MapGet("/{id:guid}/media/{file:guid}", async (Guid id, Guid file, Capsules h, CancellationToken ct) => LibraryRoutes.File(await h.Read(id, file, ct)))
+            .MediaDownload();
         api.MapGet("/journey", (Journey h, CancellationToken ct) => h.Stats(ct));
         api.MapGet("/journey/review/{year:int}", (int year, int? offset, Journey h, CancellationToken ct) => h.Review(year, offset ?? 0, ct));
         api.MapGet("/journey/{mode}", (string mode, int? year, string? location, int? offset, Journey h, CancellationToken ct) => h.Discover(mode, year, location, offset ?? 0, ct));

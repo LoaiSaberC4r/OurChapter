@@ -25,7 +25,8 @@ public sealed partial class Flows
     [InlineData(true, true)]
     public async Task SealedAttachmentsRemainIsolatedAcrossRestart(bool both, bool restrict)
     {
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_SCANNER") == null, "Requires scanner and FFmpeg");
+        var root = Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES");
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_SCANNER") == null || root == null, "Requires scanner, fixtures and FFmpeg");
         using var a = FreshClient();
         using var b = FreshClient();
         var (_, _, memory) = await WithMemory(a);
@@ -34,16 +35,24 @@ public sealed partial class Flows
         var user = (await b.GetFromJsonAsync<Profile>(Api + "account", Ct))!.Id;
         var voice = Recording(1);
         var id = await UploadBytes(a, voice, "audio/wav", true, "capsule");
+        var files = new Dictionary<Guid, byte[]> { [id] = voice };
+        foreach (var (name, type) in new[] { ("track.mp3", "audio/mpeg"), ("photo.mp4", "video/mp4") })
+        {
+            var bytes = await File.ReadAllBytesAsync(Path.Combine(root!, name), Ct);
+            files.Add(await UploadBytes(a, bytes, type, scope: "capsule"), bytes);
+        }
         await ProcessJobs();
         Assert.Equal("ready", (await a.GetFromJsonAsync<UploadState>(Api + "media/uploads/" + id, Ct))!.State);
         var book = await Create(a, "books/quick", new QuickBook(Guid.NewGuid(), "visible", [memory.Id]));
-        var opens = DateTimeOffset.UtcNow.AddMinutes(5);
-        var request = new DraftCapsule("time", null, user, opens, new Payload("letter", [id], [memory.Id], [book.Id]), both);
+        var opens = app.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddMinutes(5);
+        var request = new DraftCapsule("time", null, user, opens, new Payload("letter", files.Keys.ToArray(), [memory.Id], [book.Id]), both);
         var capsule = await Create(a, "capsules", request);
         var path = Api + "capsules/" + capsule.Id;
         (await a.PostAsync(path + "/seal?version=1", null, Ct)).EnsureSuccessStatusCode();
         foreach (var client in new[] { a, b })
         {
+            foreach (var key in files.Keys)
+                Assert.Contains((await client.GetAsync(path + "/media/" + key, Ct)).StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound });
             foreach (var url in new[] { path + "/contents", path + "/media/" + id, Api + "media/uploads/" + id,
                 Api + "media/" + id, Api + "media/" + id + "?preview=true" })
                 Assert.Contains((await client.GetAsync(url, Ct)).StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound });
@@ -59,12 +68,12 @@ public sealed partial class Flows
             var package = await Create(a, "exports", new OutputRequest(Guid.NewGuid(), kind));
             await ProcessJobs();
             using var zip = new ZipArchive(new MemoryStream(await a.GetByteArrayAsync(Api + "exports/" + package.Id + "/download", Ct)));
-            Assert.Null(zip.GetEntry("originals/" + id));
+            foreach (var key in files.Keys) Assert.Null(zip.GetEntry("originals/" + key));
             foreach (var entry in zip.Entries.Where(e => e.FullName.EndsWith(".json", StringComparison.Ordinal)))
             {
                 using var reader = new StreamReader(entry.Open());
                 var json = await reader.ReadToEndAsync(Ct);
-                Assert.DoesNotContain(id.ToString(), json);
+                foreach (var key in files.Keys) Assert.DoesNotContain(key.ToString(), json);
                 Assert.DoesNotContain("letter", json);
             }
         }
@@ -86,10 +95,23 @@ public sealed partial class Flows
             {
                 using var client = restarted.CreateClient();
                 client.DefaultRequestHeaders.Authorization = original.DefaultRequestHeaders.Authorization;
-                var response = await client.GetAsync(path + "/media/" + id, Ct);
-                if (restrict || original == a && !both)
-                    Assert.Contains(response.StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound });
-                else Assert.Equal(voice, await response.EnsureSuccessStatusCode().Content.ReadAsByteArrayAsync(Ct));
+                var denied = restrict || original == a && !both;
+                var contents = await client.GetAsync(path + "/contents", Ct);
+                if (denied) Assert.Contains(contents.StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound });
+                else
+                {
+                    var payload = (await contents.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<Payload>(Ct))!;
+                    Assert.Equal("letter", payload.Letter);
+                    Assert.Equal(memory.Id, Assert.Single(payload.Memories));
+                    Assert.Equal(book.Id, Assert.Single(payload.Books));
+                    Assert.Equal(files.Keys, payload.Media);
+                }
+                foreach (var (key, expected) in files)
+                {
+                    var response = await client.GetAsync(path + "/media/" + key, Ct);
+                    if (denied) Assert.Contains(response.StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound });
+                    else Assert.Equal(expected, await response.EnsureSuccessStatusCode().Content.ReadAsByteArrayAsync(Ct));
+                }
             }
             Assert.Equal(restrict ? 0 : both ? 2 : 1, await notices.CountAsync(Ct));
         }

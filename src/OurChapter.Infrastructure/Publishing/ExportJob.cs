@@ -91,31 +91,40 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             if (item.Kind == "memory") memories = memories.Where(x => x.Id == item.Target);
             if (item.Kind == "category") memories = memories.Where(x => x.Categories.Any(c => c.CategoryId == item.Target));
             var categoryIds = new HashSet<Guid>();
-            await foreach (var x in memories.Include(x => x.Photos).Include(x => x.Categories).AsSplitQuery().AsAsyncEnumerable().WithCancellation(ct))
+            Guid? lastMemory = null;
+            while (true)
             {
-                if (item.Kind != "world")
+                var group = await memories.Where(m => lastMemory == null || m.Id.CompareTo(lastMemory.Value) > 0)
+                    .OrderBy(m => m.Id).Take(128).Include(m => m.Photos).Include(m => m.Categories)
+                    .AsSplitQuery().ToListAsync(ct);
+                foreach (var x in group)
                 {
-                    ids.UnionWith(x.Photos.Select(p => p.AssetId)); ids.UnionWith(x.Extras);
-                    categoryIds.UnionWith(x.Categories.Select(c => c.CategoryId));
+                    if (item.Kind != "world")
+                    {
+                        ids.UnionWith(x.Photos.Select(p => p.AssetId)); ids.UnionWith(x.Extras);
+                        categoryIds.UnionWith(x.Categories.Select(c => c.CategoryId));
+                    }
+                    await Write("memories/" + x.Id, new
+                    {
+                        x.Id,
+                        x.Title,
+                        x.Date,
+                        x.Primary,
+                        x.Location,
+                        x.Description,
+                        x.Tags,
+                        x.Links,
+                        x.Extras,
+                        x.Creator,
+                        x.Created,
+                        x.LastEditor,
+                        x.Updated,
+                        Photos = x.Photos.OrderBy(p => p.Position).Select(p => p.AssetId),
+                        Categories = x.Categories.Select(c => c.CategoryId)
+                    });
                 }
-                await Write("memories/" + x.Id, new
-                {
-                    x.Id,
-                    x.Title,
-                    x.Date,
-                    x.Primary,
-                    x.Location,
-                    x.Description,
-                    x.Tags,
-                    x.Links,
-                    x.Extras,
-                    x.Creator,
-                    x.Created,
-                    x.LastEditor,
-                    x.Updated,
-                    Photos = x.Photos.OrderBy(p => p.Position).Select(p => p.AssetId),
-                    Categories = x.Categories.Select(c => c.CategoryId)
-                });
+                if (group.Count < 128) break;
+                lastMemory = group[^1].Id;
             }
             if (item.Kind == "category") categoryIds.Add(item.Target!.Value);
             var categories = db.Categories.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null);

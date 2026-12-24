@@ -121,12 +121,15 @@ public sealed partial class Flows
         using var to = FreshClient();
         var (_, photo, original) = await WithMemory(from);
         var (_, _, target) = await WithMemory(to);
+        if (Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES") is string fixtures &&
+            File.Exists(Path.Combine(fixtures, "print", "00.jpg")))
+            photo = await UploadBytes(from, await File.ReadAllBytesAsync(Path.Combine(fixtures, "print", "00.jpg"), Ct), "image/jpeg");
         var recording = Recording(1);
         var voice = await UploadBytes(from, recording, "audio/wav", true);
         await ProcessJobs();
         var source = (await from.GetFromJsonAsync<MemoryView>(Api + $"memories/{original.Id}", Ct))!;
         (await from.PutAsJsonAsync(Api + $"memories/{original.Id}?version={source.Version}",
-            source.Content with { Extras = [voice] }, Ct)).EnsureSuccessStatusCode();
+            source.Content with { Photos = [photo], Primary = photo, Extras = [voice] }, Ct)).EnsureSuccessStatusCode();
         var category = (await to.GetFromJsonAsync<MemoryView>(Api + "memories/" + target.Id, Ct))!.Content.Categories.Single();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var export = await Create(from, "exports", new Application.Publishing.OutputRequest(Guid.NewGuid(), "memory", original.Id));

@@ -49,6 +49,15 @@ public sealed partial class Flows
             }
             return frames.Dequeue();
         }
+        public async Task Watch() =>
+            await Send(new { type = 4, invocationId = "unread", target = "WatchNotifications", arguments = Array.Empty<int>() });
+        public async Task Unread(int expected)
+        {
+            var frame = await Receive();
+            Assert.Equal(2, frame.GetProperty("type").GetInt32());
+            Assert.Equal("unread", frame.GetProperty("invocationId").GetString());
+            Assert.Equal(expected, frame.GetProperty("item").GetInt32());
+        }
         public async Task Change(Guid id, string kind, int version)
         {
             var frame = await Receive();
@@ -74,6 +83,33 @@ public sealed partial class Flows
             if (socket.State == WebSocketState.Open) await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", ct);
             socket.Dispose();
         }
+    }
+
+    [Fact]
+    public async Task LiveUnreadCountsFollowTheRecipientsInbox()
+    {
+        using var owner = FreshClient();
+        var (_, _, memory) = await WithMemory(owner);
+        var inbox = Api + "notifications";
+        await ProcessJobs();
+        (await owner.PostAsync(inbox + "/read-all", null, Ct)).EnsureSuccessStatusCode();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(50));
+        await using var live = await LiveClient.Connect(app.Server, owner, timeout.Token);
+        await live.Watch();
+        await live.Unread(0);
+        var export = await Create(owner, "exports", new Application.Publishing.OutputRequest(Guid.NewGuid(), "memory", memory.Id));
+        await ProcessJobs();
+        await live.Unread(1);
+        var notices = (await owner.GetFromJsonAsync<Application.Journey.NoticeView[]>(inbox + "?unread=true", Ct))!;
+        var notice = Assert.Single(notices);
+        Assert.Equal("export", notice.Kind);
+        var target = await owner.GetFromJsonAsync<Application.Journey.NoticeTarget>($"{inbox}/{notice.Id}/target", Ct);
+        Assert.Equal(new Application.Journey.NoticeTarget("export", export.Id), target);
+        (await owner.PostAsync($"{inbox}/{notice.Id}/read", null, Ct)).EnsureSuccessStatusCode();
+        await live.Unread(0);
+        (await owner.DeleteAsync($"{inbox}/{notice.Id}", Ct)).EnsureSuccessStatusCode();
+        Assert.DoesNotContain((await owner.GetFromJsonAsync<Application.Journey.NoticeView[]>(inbox, Ct))!, n => n.Id == notice.Id);
     }
 
     [Fact]

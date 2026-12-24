@@ -61,6 +61,8 @@ public sealed partial class Flows(SqlFixture app) : IClassFixture<SqlFixture>, I
             (await client.GetAsync(path, Ct)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/v1/account", Ct)).StatusCode);
         var json = await client.GetStringAsync("/openapi/v1.json", Ct);
+        if (Environment.GetEnvironmentVariable("OC_OPENAPI") is string output)
+            await File.WriteAllTextAsync(output, json, Ct);
         using var document = JsonDocument.Parse(json);
         var spec = document.RootElement.GetProperty("paths").EnumerateObject().SelectMany(p =>
             p.Value.EnumerateObject().Select(v => v.Name.ToUpperInvariant() + " " + p.Name.TrimEnd('/'))).ToArray();
@@ -80,10 +82,18 @@ public sealed partial class Flows(SqlFixture app) : IClassFixture<SqlFixture>, I
         }
         Assert.Equal(203, routes.Distinct().Count());
         Assert.Equal(routes.Order(), spec.Order());
+        var paths = document.RootElement.GetProperty("paths");
+        foreach (var path in paths.EnumerateObject())
+            foreach (var verb in path.Value.EnumerateObject())
+            {
+                var key = verb.Name.ToUpperInvariant() + " " + path.Name.TrimEnd('/');
+                Assert.Equal(!anonymous.Contains(key), verb.Value.TryGetProperty("security", out var schemes)
+                    && schemes[0].TryGetProperty("Bearer", out _));
+            }
+        Assert.True(paths.GetProperty(Api + "exports/{id}/download").GetProperty("get").GetProperty("responses")
+            .GetProperty("206").GetProperty("content").TryGetProperty("application/pdf", out _));
         Assert.Equal(new[] { "login", "refresh", "register", "reset/confirm", "reset/request", "verify/confirm", "verify/request" }
             .Select(path => "POST " + Api + "auth/" + path), anonymous.Order(StringComparer.Ordinal));
-        if (Environment.GetEnvironmentVariable("OC_OPENAPI") is string output)
-            await File.WriteAllTextAsync(output, json, Ct);
     }
     [Fact]
     public async Task EnrolmentRejectsWrongPasswordAndInvalidCodeThenRevocationIsImmediate()

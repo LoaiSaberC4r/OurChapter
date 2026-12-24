@@ -129,6 +129,7 @@ public sealed partial class Flows
         await Measure("archive", async () => Assert.True(await worker.ServiceProvider.GetRequiredService<JobPump>().Once(Ct)));
         using (var zip = ZipFile.OpenRead(Path.Combine(app.Root, $"{export.Id:N}.zip")))
         {
+            Assert.Equal(1101, zip.Entries.Count(e => e.FullName.StartsWith("memories/", StringComparison.Ordinal)));
             Assert.Equal(120, zip.Entries.Count(e => e.FullName.StartsWith("revisions/", StringComparison.Ordinal)));
             Assert.Single(zip.Entries, e => e.FullName.StartsWith("originals/", StringComparison.Ordinal));
         }
@@ -244,6 +245,9 @@ public sealed partial class Flows
         var timer = Stopwatch.StartNew();
         await ProcessJobs();
         results.Add("queue-drain-including-500-page-pdf-ms " + timer.ElapsedMilliseconds);
+        var render = await db.Jobs.AsNoTracking().SingleAsync(j => j.Target == job.Id && j.Kind == "export", Ct);
+        Assert.True(render.Done && !render.Failed && render.Created <= render.Started && render.Started <= render.Completed);
+        results.Add(FormattableString.Invariant($"pdf-queue-ms {(render.Started - render.Created)!.Value.TotalMilliseconds:F1} execution-ms {(render.Completed - render.Started)!.Value.TotalMilliseconds:F1} attempts {render.Attempts}"));
         if (Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES") is string fixtures &&
             Directory.Exists(Path.Combine(fixtures, "print")))
         {
