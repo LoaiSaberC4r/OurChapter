@@ -1,6 +1,15 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using OurChapter.Infrastructure.Media;
+using OurChapter.Application.Library;
 using OurChapter.Application.Accounts;
 namespace OurChapter.IntegrationTests;
 
@@ -28,14 +37,53 @@ public sealed partial class Flows(SqlFixture app) : IClassFixture<SqlFixture>, I
         return (client, pair);
     }
     [Fact]
+    public async Task VolumeRegistrationControlsBothStagingAndAuthorizedStreams()
+    {
+        var root = Path.Combine(app.Root, "alternate");
+        var volume = new PrivateStorage(new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Storage:Root"] = root }).Build());
+        await using var alternative = app.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddSingleton<IPrivateVolume>(volume)));
+        var objects = alternative.Services.GetRequiredService<IObjects>();
+        Assert.Same(volume, objects);
+        var (key, _) = await objects.WriteChunk(new MemoryStream([1, 2, 3]), 3, Ct);
+        Assert.True(File.Exists(Path.Combine(root, $"{key:N}.part")));
+        Assert.False(File.Exists(Path.Combine(app.Root, $"{key:N}.part")));
+        await using (var input = objects.Read(key, "part")) Assert.Equal(3, input.Length);
+        objects.Remove(key, "part");
+        Assert.Empty(Directory.EnumerateFiles(root));
+    }
+
+    [Fact]
     public async Task Startup()
     {
         using var client = app.CreateClient();
         foreach (var path in new[] { "/health/live", "/health/ready", "/openapi/v1.json" })
             (await client.GetAsync(path, Ct)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/v1/account", Ct)).StatusCode);
+        var json = await client.GetStringAsync("/openapi/v1.json", Ct);
+        using var document = JsonDocument.Parse(json);
+        var spec = document.RootElement.GetProperty("paths").EnumerateObject().SelectMany(p =>
+            p.Value.EnumerateObject().Select(v => v.Name.ToUpperInvariant() + " " + p.Name.TrimEnd('/'))).ToArray();
+        var routes = new List<string>();
+        var anonymous = new List<string>();
+        foreach (var endpoint in app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
+        {
+            var raw = endpoint.RoutePattern.RawText;
+            if (raw == null || !raw.StartsWith(Api, StringComparison.Ordinal) || raw.StartsWith(Api + "live", StringComparison.Ordinal)) continue;
+            Assert.NotNull(endpoint.Metadata.GetMetadata<IAuthorizeData>());
+            var route = Regex.Replace(raw.TrimEnd('/'), @":[^}]+", "");
+            foreach (var verb in endpoint.Metadata.GetRequiredMetadata<IHttpMethodMetadata>().HttpMethods)
+            {
+                routes.Add(verb + " " + route);
+                if (endpoint.Metadata.GetMetadata<IAllowAnonymous>() != null) anonymous.Add(verb + " " + route);
+            }
+        }
+        Assert.Equal(203, routes.Distinct().Count());
+        Assert.Equal(routes.Order(), spec.Order());
+        Assert.Equal(new[] { "login", "refresh", "register", "reset/confirm", "reset/request", "verify/confirm", "verify/request" }
+            .Select(path => "POST " + Api + "auth/" + path), anonymous.Order(StringComparer.Ordinal));
         if (Environment.GetEnvironmentVariable("OC_OPENAPI") is string output)
-            await File.WriteAllTextAsync(output, await client.GetStringAsync("/openapi/v1.json", Ct), Ct);
+            await File.WriteAllTextAsync(output, json, Ct);
     }
     [Fact]
     public async Task EnrolmentRejectsWrongPasswordAndInvalidCodeThenRevocationIsImmediate()

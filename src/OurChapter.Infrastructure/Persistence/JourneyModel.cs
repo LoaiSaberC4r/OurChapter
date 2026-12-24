@@ -11,6 +11,7 @@ public sealed partial class OurChapterDbContext
         b.Entity<Journey.Subscription>().ToTable("PushSubscriptions", "notifications").HasIndex(x => new { x.UserId, x.Key }).IsUnique();
         b.Entity<Capsule>().ToTable("Capsules", "capsules").HasQueryFilter("ActorVisibility", x => x.SpaceId == Tenant);
         b.Entity<Capsule>().HasIndex(x => new { x.SpaceId, x.Recipient, x.Opens });
+        b.Entity<Capsule>().Property<string>("TitleKey").HasComputedColumnSql("dbo.SearchKey([Title])", stored: true);
         b.Entity<Notice>().ToTable("Notices", "notifications").HasIndex(x => new { x.UserId, x.Source, x.Kind }).IsUnique();
         b.Entity<Notice>().HasIndex(x => new { x.UserId, x.At });
         b.Entity<Interaction>().ToTable("Interactions", "collaboration").HasQueryFilter("ActorVisibility", x => x.SpaceId == Tenant);

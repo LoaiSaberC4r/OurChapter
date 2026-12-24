@@ -190,11 +190,9 @@ internal sealed partial class Accounts
                 if (member != null)
                 {
                     (await db.Set<Space>().SingleAsync(x => x.Id == member.SpaceId, ct)).Restrict();
-                    foreach (var publication in await db.Publications.Where(p => p.SpaceId == member.SpaceId && p.State != "revoked").ToListAsync(ct))
-                        publication.Revoke();
+                    await db.RevokeSpacePublications(member.SpaceId, ct);
                 }
-                foreach (var publication in await db.Publications.Where(p => p.UserId == user.Id && p.SpaceId == null).ToListAsync(ct))
-                    publication.Revoke();
+                await db.RevokePersonalPublications(user.Id, ct);
                 Check(await users.UpdateAsync(user));
                 break;
             default: throw new Rule("invalid");

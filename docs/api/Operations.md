@@ -122,7 +122,7 @@ The 203 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/exports/{id} | Requester and source access | — (id) | 200 OutputInfo |
 | DELETE | /api/v1/exports/{id} | Requester and source access | — (id) | 200 — |
 | GET | /api/v1/exports/{id}/download | Requester and source access | — (id) | 200 stream |
-| POST | /api/v1/imports | Requester and active membership | Stream (operation, format) | 200 Receipt |
+| POST | /api/v1/imports | Requester and active membership | bytes (operation, format) | 200 Receipt |
 | GET | /api/v1/imports/{id} | Requester and active membership | — (id) | 200 WorkStatus |
 | POST | /api/v1/imports/{id}/cancel | Requester and active membership | — (id) | 200 Receipt |
 | POST | /api/v1/imports/{id}/confirm | Requester and active membership | ConfirmImport (id) | 202 Receipt |

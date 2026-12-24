@@ -72,4 +72,7 @@ public sealed class Book : Recoverable
         Rule.Require(!Final && Deleted == null, "book.locked", 409);
     }
 }
-public sealed record Revision(Guid SpaceId, Guid BookId, Guid Author, int Number, Guid Operation, string Snapshot, string Action, int? Parent) : ITenant;
+public sealed record Revision(Guid SpaceId, Guid BookId, Guid Author, int Number, Guid Operation, string Snapshot, string Action, int? Parent) : ITenant
+{
+    public string? RequestHash { get; init; }
+}

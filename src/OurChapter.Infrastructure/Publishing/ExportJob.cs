@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using OurChapter.Application.Publishing;
 using OurChapter.Infrastructure.Media;
@@ -18,7 +19,7 @@ internal sealed class Encoder(IConfiguration config) : IQrEncoder
         return new MemoryStream(png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true), false);
     }
 }
-public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor, TimeProvider clock, PrivateStorage files, PrintRenderer renderer) : StagedJob(files)
+public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor, TimeProvider clock, IPrivateVolume files, PrintRenderer renderer) : StagedJob(files)
 {
     private string? warning;
     private bool prepared;
@@ -43,7 +44,7 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             var options = JsonSerializer.Deserialize<PrintSettings>(item.Options)!;
             warning = await renderer.Render(Design.Parse(json), options, Files.FilePath(temp, "tmp"), ct);
         }
-        else await Package(item, temp, ct);
+        else await Package(job, item, temp, ct);
         prepared = true;
     }
 
@@ -61,7 +62,7 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
         return true;
     }
 
-    private async Task Package(Publication item, Guid temp, CancellationToken ct)
+    private async Task Package(Job job, Publication item, Guid temp, CancellationToken ct)
     {
         await using var output = Files.Create(temp, "tmp");
         await using var zip = new ZipArchive(output, ZipArchiveMode.Create, true);
@@ -92,8 +93,11 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             var categoryIds = new HashSet<Guid>();
             await foreach (var x in memories.Include(x => x.Photos).Include(x => x.Categories).AsSplitQuery().AsAsyncEnumerable().WithCancellation(ct))
             {
-                ids.UnionWith(x.Photos.Select(p => p.AssetId)); ids.UnionWith(x.Extras);
-                categoryIds.UnionWith(x.Categories.Select(c => c.CategoryId));
+                if (item.Kind != "world")
+                {
+                    ids.UnionWith(x.Photos.Select(p => p.AssetId)); ids.UnionWith(x.Extras);
+                    categoryIds.UnionWith(x.Categories.Select(c => c.CategoryId));
+                }
                 await Write("memories/" + x.Id, new
                 {
                     x.Id,
@@ -116,7 +120,8 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             if (item.Kind == "category") categoryIds.Add(item.Target!.Value);
             var categories = db.Categories.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null);
             if (item.Kind != "world") categories = categories.Where(x => categoryIds.Contains(x.Id));
-            ids.UnionWith(await categories.Where(c => c.Image != null).Select(c => c.Image!.Value).ToListAsync(ct));
+            if (item.Kind != "world")
+                ids.UnionWith(await categories.Where(c => c.Image != null).Select(c => c.Image!.Value).ToListAsync(ct));
             await Write("categories", categories.Select(x => new { x.Id, x.Name, x.Arabic, x.Position, x.Image, x.Icon, x.Description, x.Color, x.Hidden }).AsAsyncEnumerable());
             if (item.Kind == "world")
             {
@@ -133,28 +138,39 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
                     s.Theme,
                     s.Color
                 }).SingleAsync(ct));
-                var books = db.Books.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null).OrderBy(x => x.Id);
-                for (var offset = 0; ; offset += 8)
+                var books = db.Books.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null);
+                Guid? cursor = null;
+                while (true)
                 {
-                    var batch = await books.Skip(offset).Take(8).ToListAsync(ct);
+                    var batch = await books.Where(b => cursor == null || b.Id.CompareTo(cursor.Value) > 0)
+                        .OrderBy(b => b.Id).Select(b => new { b.Id, b.Version, b.Snapshot }).Take(4).ToListAsync(ct);
                     if (batch.Count == 0) break;
-                    foreach (var book in batch)
+                    var visible = await Application.Books.Studio.AvailableDesigns(db, actor.Space,
+                        batch.Select(b => Design.Parse(b.Snapshot)).ToArray(), ct);
+                    for (int i = 0; i < batch.Count; i++)
                     {
-                        await Write("books/" + book.Id, await Application.Books.Studio.AvailableDesign(db, actor.Space, Design.Parse(book.Snapshot), ct));
+                        var book = batch[i];
+                        await Write("books/" + book.Id, visible[i]);
                         var after = 0;
                         while (true)
                         {
                             var revisions = await db.Revisions.AsNoTracking().Where(r => r.SpaceId == actor.Space &&
-                                r.BookId == book.Id && r.Number > after).OrderBy(r => r.Number).Take(4).ToListAsync(ct);
+                                r.BookId == book.Id && r.Number > after && r.Number <= book.Version)
+                                .OrderBy(r => r.Number).Select(r => new { r.Number, r.Action, r.Snapshot }).Take(4).ToListAsync(ct);
                             if (revisions.Count == 0) break;
-                            foreach (var revision in revisions)
+                            var snapshots = await Application.Books.Studio.AvailableDesigns(db, actor.Space,
+                                revisions.Select(r => Design.Parse(r.Snapshot)).ToArray(), ct);
+                            for (int j = 0; j < revisions.Count; j++)
                             {
-                                var design = await Application.Books.Studio.AvailableDesign(db, actor.Space, Design.Parse(revision.Snapshot), ct);
-                                await Write($"revisions/{book.Id}/{revision.Number}", new { revision.Number, revision.Action, design });
+                                var revision = revisions[j];
+                                await Write($"revisions/{book.Id}/{revision.Number}", new { revision.Number, revision.Action, design = snapshots[j] });
                                 after = revision.Number;
                             }
+                            if (revisions.Count < 4 || after == book.Version) break;
                         }
+                        cursor = book.Id;
                     }
+                    if (batch.Count < 4) break;
                 }
             }
         }
@@ -163,33 +179,54 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             assets.Where(x => x.SpaceId == item.SpaceId && x.Scope == "shared");
         if (item.Kind is "memory" or "category") assets = assets.Where(x => ids.Contains(x.Id));
         var manifest = new List<object>();
-        // Check the originating session during long transfers without nesting readers on the EF connection.
-        var assetQuery = assets.OrderBy(a => a.Id);
-        for (var offset = 0; ; offset += 64)
+        // Re-evaluate the requester, job, publication and this original in one
+        // query per transfer boundary. Never rely on the preceding batch alone.
+        async Task Check(Guid id)
         {
-            var batch = await assetQuery.Skip(offset).Take(64).ToListAsync(ct);
+            var now = clock.GetUtcNow();
+            Require(await Current(job).AnyAsync(p => p.Until > now && p.Session == item.Session &&
+                db.Jobs.Any(j => j.Id == job.Id && j.Lease == job.Lease && j.Due > now && !j.CancelRequested && !j.Done && !j.Failed) &&
+                db.Users.Any(u => u.Id == p.UserId && !u.Suspended && !u.ErasureRequested && u.EmailConfirmed) &&
+                db.Sessions.Any(s => s.Id == p.Session && s.UserId == p.UserId && !s.Revoked && s.Until > now) &&
+                (p.SpaceId == null || db.Members.Any(m => m.SpaceId == p.SpaceId && m.UserId == p.UserId &&
+                    db.Spaces.Any(s => s.Id == m.SpaceId && !s.Restricted))) &&
+                (p.Kind != "memory" || db.Memories.Any(m => m.Id == p.Target && m.SpaceId == p.SpaceId && m.Deleted == null)) &&
+                (p.Kind != "category" || db.Categories.Any(c => c.Id == p.Target && c.SpaceId == p.SpaceId && c.Deleted == null)) &&
+                assets.Any(a => a.Id == id), ct), "auth.denied", 403);
+        }
+        var buffer = new byte[128 * 1024];
+        Guid? last = null;
+        while (true)
+        {
+            var batch = await assets.Where(a => last == null || a.Id.CompareTo(last.Value) > 0).OrderBy(a => a.Id)
+                .Select(a => new { a.Id, a.Mime, a.Size, a.Digest, a.Captured, a.Seconds, a.Voice }).Take(64).ToListAsync(ct);
             if (batch.Count == 0) break;
             foreach (var asset in batch)
             {
-                Require(await Allowed(item, ct), "auth.denied", 403);
+                await Check(asset.Id);
                 var path = "originals/" + asset.Id;
                 await using var src = Files.Read(asset.Id, "original");
                 await using var dst = await zip.CreateEntry(path, CompressionLevel.NoCompression).OpenAsync(ct);
-                var buffer = new byte[128 * 1024];
+                using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                Require(src.Length == asset.Size, "media.corrupt");
                 int n;
                 long transferred = 0;
                 while ((n = await src.ReadAsync(buffer, ct)) > 0)
                 {
                     if (transferred >= 8 * 1024 * 1024)
                     {
-                        Require(await Allowed(item, ct), "auth.denied", 403);
+                        await Check(asset.Id);
                         transferred = 0;
                     }
+                    digest.AppendData(buffer, 0, n);
                     await dst.WriteAsync(buffer.AsMemory(0, n), ct);
                     transferred += n;
                 }
+                Require(asset.Digest == null || Convert.ToHexString(digest.GetHashAndReset()) == asset.Digest, "media.corrupt");
                 manifest.Add(new { asset.Id, path, asset.Mime, asset.Size, asset.Digest, asset.Captured, asset.Seconds, asset.Voice });
+                last = asset.Id;
             }
+            if (batch.Count < 64) break;
         }
         await Write("manifest", new { schema = 1, item.Kind, item.Target, originals = manifest, created = clock.GetUtcNow() });
     }

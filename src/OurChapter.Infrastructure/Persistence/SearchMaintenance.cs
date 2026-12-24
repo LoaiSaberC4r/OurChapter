@@ -51,6 +51,21 @@ internal sealed class SearchMaintenance(OurChapterDbContext db, Access access, T
             Require(!await batch.AnyAsync(c => EF.Property<string>(c, "NameKey") != SearchText.Key(c.Name + " " + (c.Arabic ?? "")), ct), "search.index", 409);
             after = ids[^1];
         }
+        // The same grant authorizes only an in-place refresh for this active
+        // tenant. The trigger reads the locked current row, never a saved copy.
+        var books = db.Books.IgnoreQueryFilters(["ActorVisibility"]).Where(b =>
+            b.SpaceId == space && b.Deleted == null && active.Any());
+        after = null;
+        while (true)
+        {
+            await Validate(job, ct);
+            var ids = await books.Where(b => after == null || b.Id.CompareTo(after.Value) > 0)
+                .OrderBy(b => b.Id).Select(b => b.Id).Take(8).ToArrayAsync(ct);
+            if (ids.Length == 0) break;
+            await books.Where(b => ids.Contains(b.Id)).ExecuteUpdateAsync(q =>
+                q.SetProperty(b => b.Snapshot, b => b.Snapshot).SetProperty(b => b.Title, b => b.Title), ct);
+            after = ids[^1];
+        }
         Require(await active.AnyAsync(ct), "missing", 404);
         db.Audits.Add(new Audit { UserId = job.UserId, Target = job.Id, Action = "admin.search.rebuilt", At = time.GetUtcNow() });
     }

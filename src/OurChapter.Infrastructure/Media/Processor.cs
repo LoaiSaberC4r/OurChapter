@@ -8,7 +8,7 @@ using System.Text.Json;
 
 namespace OurChapter.Infrastructure.Media;
 
-public sealed class Processor(OurChapterDbContext db, PrivateStorage files, IConfiguration config, TimeProvider time, StorageLimits limits) : StagedJob(files)
+public sealed class Processor(OurChapterDbContext db, IPrivateVolume files, IConfiguration config, TimeProvider time, StorageLimits limits) : StagedJob(files)
 {
     private sealed record Metadata(int Width, int Height, string Digest, double? Seconds, DateTimeOffset? Captured);
     private MediaDetails? details;

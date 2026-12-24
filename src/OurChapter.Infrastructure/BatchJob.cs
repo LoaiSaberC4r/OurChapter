@@ -36,6 +36,7 @@ internal abstract class BatchJob(IServiceScopeFactory scopes) : IJobHandler
                 var current = await Bind(services, job, ct);
                 var item = await store.OperationItems.SingleAsync(x => x.Id == id && x.SpaceId == row.SpaceId && x.OperationId == row.Id, ct);
                 if (item.Outcome != null) continue;
+                await tx.CreateSavepointAsync("BeforeItem", ct);
                 try
                 {
                     var result = await Apply(services, current, item, ct);
@@ -43,7 +44,9 @@ internal abstract class BatchJob(IServiceScopeFactory scopes) : IJobHandler
                 }
                 catch (Rule ex) when (ex.Status is 400 or 404 or 409)
                 {
-                    // Discard any tracked changes made before domain validation failed.
+                    // Apply may have executed SQL as well as tracked changes. Keep the
+                    // outcome but roll back both forms of mutation on a rejected item.
+                    await tx.RollbackToSavepointAsync("BeforeItem", ct);
                     store.ChangeTracker.Clear();
                     store.Attach(item);
                     item.Record(ex.Status switch { 404 => "unavailable", 409 => "conflict", _ => "invalid" });

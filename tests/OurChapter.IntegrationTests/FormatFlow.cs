@@ -9,6 +9,55 @@ namespace OurChapter.IntegrationTests;
 
 public sealed partial class Flows
 {
+    [Fact]
+    public async Task DecimalUploadBoundaries()
+    {
+        var root = Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES");
+        Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_SCANNER") == null,
+            "Requires --large synthetic media fixtures and the product scanner");
+        using var c = FreshClient();
+        await SignedIn(Address(), c);
+        var url = Api + "media/uploads";
+        Upload[] limits = [new("personal", "image/jpeg", 25_000_000), new("personal", "audio/wav", 100_000_000),
+            new("personal", "text/plain", 50_000_000), new("personal", "video/mp4", 500_000_000)];
+        string[] names = ["photo.jpg", "audio.wav", "note.txt", "video.mp4"];
+        var batch = (await (await c.PostAsJsonAsync(url, Enumerable.Repeat(limits[0], 20), Ct))
+            .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<UploadState[]>(Ct))!;
+        Assert.Equal(20, batch.Length);
+        foreach (var entry in batch) (await c.DeleteAsync(url + "/" + entry.Id, Ct)).EnsureSuccessStatusCode();
+        var buffer = new byte[4 * 1024 * 1024];
+        var timings = new List<string>();
+        for (int i = 0; i < limits.Length; i++)
+        {
+            var limit = limits[i];
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge,
+                (await c.PostAsJsonAsync(url, new[] { limit with { Size = limit.Size + 1 } }, Ct)).StatusCode);
+            var upload = Assert.Single((await (await c.PostAsJsonAsync(url, new[] { limit }, Ct))
+                .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<UploadState[]>(Ct))!);
+            await using var source = File.OpenRead(Path.Combine(root!, "limits", names[i]));
+            Assert.Equal(limit.Size, source.Length);
+            var timer = Stopwatch.StartNew();
+            for (long at = 0; at < source.Length;)
+            {
+                var length = (int)Math.Min(buffer.Length, source.Length - at);
+                await source.ReadExactlyAsync(buffer.AsMemory(0, length), Ct);
+                using var bytes = new ByteArrayContent(buffer, 0, length);
+                (await c.PutAsync($"{url}/{upload.Id}?offset={at}", bytes, Ct)).EnsureSuccessStatusCode();
+                at += length;
+            }
+            await ProcessJobs();
+            var status = await c.GetFromJsonAsync<UploadState>($"{url}/{upload.Id}", Ct);
+            Assert.True(status?.State == "ready", $"{limit.Mime} {status?.State}");
+            source.Position = 0;
+            await using var saved = File.OpenRead(Path.Combine(app.Root, $"{upload.Id:N}.original"));
+            Assert.Equal(await System.Security.Cryptography.SHA256.HashDataAsync(source, Ct),
+                await System.Security.Cryptography.SHA256.HashDataAsync(saved, Ct));
+            timings.Add($"{limit.Mime} {limit.Size} {timer.ElapsedMilliseconds}");
+        }
+        if (Environment.GetEnvironmentVariable("OC_REPORT_DIR") is string dir)
+            await File.WriteAllLinesAsync(Path.Combine(dir, "limits.log"), timings, Ct);
+    }
+
     private static byte[] Recording(int seconds)
     {
         const int rate = 8000;

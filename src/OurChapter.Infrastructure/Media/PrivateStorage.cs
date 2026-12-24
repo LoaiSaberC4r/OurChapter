@@ -2,7 +2,17 @@ using System.Security.Cryptography;
 using OurChapter.Application.Library;
 namespace OurChapter.Infrastructure.Media;
 
-public sealed class PrivateStorage(IConfiguration config) : IObjects
+// FFmpeg, Chromium and backup jobs require a private mounted workspace.
+// Staging and final objects must share a volume with atomic replacement.
+public interface IPrivateVolume : IObjects
+{
+    string Root { get; }
+    string FilePath(Guid key, string variant);
+    FileStream Create(Guid key, string variant);
+    void Promote(Guid temporary, Guid target, string variant);
+}
+
+public sealed class PrivateStorage(IConfiguration config) : IPrivateVolume
 {
     public string Root => Path.GetFullPath(config["Storage:Root"] ?? throw new InvalidOperationException("Set Storage:Root"));
     public string FilePath(Guid key, string variant)
@@ -13,6 +23,8 @@ public sealed class PrivateStorage(IConfiguration config) : IObjects
     }
     public Stream Read(Guid key, string variant) => new FileStream(FilePath(key, variant), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
     public void Remove(Guid key, string variant) => File.Delete(FilePath(key, variant));
+    public void Promote(Guid temporary, Guid target, string variant) =>
+        File.Move(FilePath(temporary, "tmp"), FilePath(target, variant), true);
     public FileStream Create(Guid key, string variant)
     {
         Directory.CreateDirectory(Root);

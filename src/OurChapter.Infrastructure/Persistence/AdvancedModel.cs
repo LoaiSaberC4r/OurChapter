@@ -61,6 +61,14 @@ public sealed partial class OurChapterDbContext
 {
     public DbSet<Tag> Tags => Set<Tag>();
     public DbSet<MemoryTag> MemoryTags => Set<MemoryTag>();
+    public async Task FlushTagBatch(CancellationToken ct)
+    {
+        if (Database.CurrentTransaction == null) throw new InvalidOperationException("Tag batches require a transaction.");
+        await SaveChangesAsync(ct);
+        // Retain the versioned source and target until the command commits.
+        foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is Memory or MemoryTag or Audit).ToArray())
+            entry.State = EntityState.Detached;
+    }
     public DbSet<Operation> Operations => Set<Operation>();
     public DbSet<OperationItem> OperationItems => Set<OperationItem>();
     public DbSet<Artifact> Artifacts => Set<Artifact>();

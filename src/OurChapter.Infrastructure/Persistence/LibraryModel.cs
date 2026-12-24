@@ -21,6 +21,7 @@ public sealed partial class OurChapterDbContext
         asset.Property(x => x.Digest).HasMaxLength(64);
         asset.HasIndex(x => new { x.SpaceId, x.Digest, x.Voice }).HasFilter("[Scope] = N'shared' AND [Digest] IS NOT NULL AND [Deleted] IS NULL");
         asset.Property(x => x.Kind).HasMaxLength(20);
+        asset.Property<string>("MediaKey").HasComputedColumnSql("dbo.SearchKey([Mime]+N' '+[Kind])", stored: true);
         asset.HasIndex(x => new { x.SpaceId, x.Id, x.Kind }).IsUnique().HasFilter(null);
         asset.HasOne<Account>().WithMany().HasForeignKey(x => x.UserId);
         asset.HasOne<Space>().WithMany().HasForeignKey(x => x.SpaceId);
@@ -33,7 +34,11 @@ public sealed partial class OurChapterDbContext
         b.Entity<Category>().HasOne<Space>().WithMany().HasForeignKey(x => x.SpaceId);
         b.Entity<Category>().HasQueryFilter("ActorVisibility", x => x.SpaceId == Tenant);
         var memory = b.Entity<Memory>();
-        memory.ToTable("Memories", "memories", t => t.HasCheckConstraint("CK_Memory_Required", "LEN(LTRIM([Title]))>0 AND [Date]>'00010101'"));
+        memory.ToTable("Memories", "memories", t =>
+        {
+            t.HasCheckConstraint("CK_Memory_Required", "LEN(LTRIM([Title]))>0 AND [Date]>'00010101'");
+            t.UseSqlOutputClause(false);
+        });
         memory.HasQueryFilter("ActorVisibility", x => x.SpaceId == Tenant);
         memory.HasAlternateKey(x => new { x.SpaceId, x.Id });
         memory.Property<string>("PhotoKind").HasMaxLength(20).HasComputedColumnSql("CONVERT(nvarchar(20),N'photo')", stored: true);
@@ -41,11 +46,15 @@ public sealed partial class OurChapterDbContext
         memory.Property(x => x.Title).HasMaxLength(200);
         if (Database.IsSqlServer())
         {
-            memory.Property<string>("TitleKey").HasMaxLength(200).HasComputedColumnSql("CONVERT(nvarchar(200),dbo.SearchKey([Title]))", stored: true);
-            memory.Property<string>("LocationKey").HasComputedColumnSql("dbo.SearchKey(ISNULL([Location],N''))", stored: true);
-            memory.Property<string>("BodyKey").HasComputedColumnSql("dbo.SearchKey(ISNULL([Description],N''))", stored: true);
+            // Updated by memories.ProjectSearch in the same transaction. SQL
+            // Server can expand computed keys back into repeated scalar calls.
+            memory.Property<string>("TitleKey").HasMaxLength(200).ValueGeneratedOnAddOrUpdate();
+            memory.Property<string>("LocationKey").ValueGeneratedOnAddOrUpdate();
+            memory.Property<string>("BodyKey").ValueGeneratedOnAddOrUpdate();
             memory.HasIndex("SpaceId", "TitleKey", "Id").HasFilter("[Deleted] IS NULL");
             b.Entity<Category>().Property<string>("NameKey").HasComputedColumnSql("dbo.SearchKey([Name]+N' '+ISNULL([Arabic],N''))", stored: true);
+            b.Entity<Category>().Property<string>("EnglishKey").HasComputedColumnSql("dbo.SearchKey([Name])", stored: true);
+            b.Entity<Category>().Property<string>("ArabicKey").HasComputedColumnSql("dbo.SearchKey(ISNULL([Arabic],N''))", stored: true);
         }
         memory.HasIndex(x => new { x.SpaceId, x.Deleted, x.Date, x.Id })
             .IncludeProperties(x => new { x.Title, x.Primary, x.Location, x.Version });

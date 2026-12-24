@@ -8,6 +8,21 @@ public sealed record Element(Guid Id, string Kind, double X, double Y, double Wi
     string? SourceField = null, Guid? Qr = null, bool Print = true, bool Bold = false, bool Italic = false,
     bool ContinueAcrossPages = false, string? PrintFallback = null, double Volume = 1)
 {
+    // Schema 1 stores the artwork itself (a named primitive or literal glyphs)
+    // in Icon. Never interpret this field as markup, a URL or a live catalog ID.
+    public string? Primitive() => Kind switch
+    {
+        "frame" => Icon is "ellipse" or "round" ? "oval-frame" : "frame",
+        "shape" or "sticker" or "decoration" => Icon switch
+        {
+            "rectangle" or "ellipse" or "triangle" or "diamond" or "star" or "heart" => Icon,
+            null or "" when Kind == "shape" => "rectangle",
+            null or "" when Text == null => Kind == "sticker" ? "star" : "flourish",
+            _ => null
+        },
+        _ => null
+    };
+
     public void Validate()
     {
         Rule.Require(Id != Guid.Empty && Kind is "text" or "photo" or "video" or "audio" or "frame" or "sticker" or "decoration" or "note" or "shape" or "date" or "qr" or "placeholder");

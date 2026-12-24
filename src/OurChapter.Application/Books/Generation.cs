@@ -197,7 +197,7 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
         var revision = spec.Book.HasValue ? book.Save(spec.Version!.Value, actor.User, input.Operation, design)
             : book.Record(actor.User, input.Operation, "draft");
         book.Stamp(clock.GetUtcNow(), !spec.Book.HasValue);
-        db.Revisions.Add(revision);
+        db.Revisions.Add(revision with { RequestHash = receipt.Fingerprint });
         await Journey.Activity.Partner(db, actor, "book", book.Id, clock.GetUtcNow(), ct);
         row.Finish(book.Id, book.Version);
         receipt.Finish(book.Id, book.Version);

@@ -6,6 +6,7 @@ public sealed record WorkStatus(Guid Id, string State, int Progress, string? Fai
 public sealed record ItemResult(Guid Source, string? Outcome, Guid? Result, int? Version);
 public sealed class Operations(IStore db, Actor actor, TimeProvider clock) : ISlice
 {
+    internal static string Fingerprint<T>(T request) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
     public IQueryable<Operation> Mine => db.Operations.Where(o => o.SpaceId == actor.Space && o.UserId == actor.User);
     public async Task<Operation> Get(Guid id, string kind, CancellationToken ct) =>
         Found(await Mine.SingleOrDefaultAsync(o => o.Id == id && o.Kind == kind, ct));

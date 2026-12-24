@@ -3,7 +3,7 @@ using OurChapter.Application.Books;
 using OurChapter.Application.Library;
 namespace OurChapter.Infrastructure;
 
-internal sealed class GenerationJob(Access access, Actor actor, Operations operations, Generation generator, Media.PrivateStorage files)
+internal sealed class GenerationJob(Access access, Actor actor, Operations operations, Generation generator, Media.IPrivateVolume files)
     : StagedJob(files)
 {
     public override string Kind => "generation";

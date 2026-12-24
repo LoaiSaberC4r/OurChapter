@@ -9,7 +9,7 @@ using System.Text.Json;
 namespace OurChapter.Infrastructure.Governance;
 
 internal sealed class Backups(OurChapterDbContext db, Actor actor, Access access, IAtomic atomic, TimeProvider clock,
-    IConfiguration config, PrivateStorage files) : IBackups, IJobHandler
+    IConfiguration config, IPrivateVolume files) : IBackups, IJobHandler
 {
     public string Kind => "backup";
     private string Root => Path.GetFullPath(config["Backup:Root"] ?? throw new Rule("backup.configuration", 503));
@@ -293,7 +293,7 @@ internal sealed class ProtectedSet(IDataProtector protector, string set, string 
     private sealed record Entry(string Name, long Length, string Checksum);
     private const string Database = "database.bak";
     private const string Index = "manifest.oc";
-    public async Task Write(HashSet<string> objects, PrivateStorage files, CancellationToken ct)
+    public async Task Write(HashSet<string> objects, IPrivateVolume files, CancellationToken ct)
     {
         var folder = Directory.CreateDirectory(Path.Combine(working, "sealed")).FullName;
         var entries = new List<Entry>();

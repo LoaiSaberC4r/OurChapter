@@ -14,6 +14,9 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
 {
     private static readonly Meter Meter = new("OurChapter");
     private static readonly Counter<int> Attempts = Meter.CreateCounter<int>("jobs.processed");
+    private static readonly Histogram<double> Duration = Meter.CreateHistogram<double>("jobs.duration", "s");
+    private static readonly Histogram<double> QueueDelay = Meter.CreateHistogram<double>("jobs.queue.delay", "s");
+    private static readonly Counter<int> Retries = Meter.CreateCounter<int>("jobs.retries");
     private static readonly ActivitySource Source = new("OurChapter");
 
     private async Task Renew(Guid id, Guid lease, JobPolicy policy, CancellationTokenSource deadline, CancellationToken stop)
@@ -64,6 +67,10 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
         if (next == default) return false;
         var job = await db.Jobs.AsNoTracking().SingleAsync(x => x.Id == next && x.Lease == lease, ct);
         var policy = policies[job.Kind];
+        var started = clock.GetTimestamp();
+        var kind = new KeyValuePair<string, object?>("kind", job.Kind);
+        if (job.Attempts > 1) Retries.Add(1, kind);
+        else if (job.Created.HasValue) QueueDelay.Record(Math.Max(0, (now - job.Created.Value).TotalSeconds), kind);
         using var activity = Source.StartActivity(job.Kind, ActivityKind.Consumer);
         activity?.SetTag("correlation", job.Correlation);
         StagedJob? staged = null;
@@ -105,11 +112,12 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
             current.Progress = 100;
             current.Lease = null;
             await db.SaveChangesAsync(token);
+            Require(current.Due > clock.GetUtcNow(), "job.stopped", 409);
             if (promote) staged!.Promote(job.Target);
             await tx.CommitAsync(token);
-            Attempts.Add(1, new KeyValuePair<string, object?>("outcome", "ok"));
+            Attempts.Add(1, kind, new KeyValuePair<string, object?>("outcome", "ok"));
         }
-        catch (Media.WaitingForAssets)
+        catch (Media.WaitingForAssets) when (job.Created > clock.GetUtcNow().AddSeconds(-policy.DeadlineSeconds))
         {
             var nextCheck = clock.GetUtcNow().AddSeconds(2);
             await db.Jobs.Where(x => x.Id == next && x.Lease == lease).ExecuteUpdateAsync(u => u
@@ -129,11 +137,12 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
                 .SetProperty(x => x.Completed, x => x.CancelRequested || terminal ? at : null)
                 .SetProperty(x => x.Done, x => x.CancelRequested).SetProperty(x => x.Cancelled, x => x.CancelRequested)
                 .SetProperty(x => x.Failed, x => !x.CancelRequested && terminal), ct);
-            Attempts.Add(1, new KeyValuePair<string, object?>("outcome", "error"));
+            Attempts.Add(1, kind, new KeyValuePair<string, object?>("outcome", terminal ? "failed" : "retry"));
             log.LogWarning("Job {Kind} {Id} failed with {Type}, correlation {Correlation}", job.Kind, job.Id, ex.GetType().Name, job.Correlation);
         }
         finally
         {
+            Duration.Record(clock.GetElapsedTime(started).TotalSeconds, kind);
             try { staged?.Discard(); }
             catch (IOException) { log.LogWarning("Staging cleanup deferred for job {JobId}", job.Id); }
         }

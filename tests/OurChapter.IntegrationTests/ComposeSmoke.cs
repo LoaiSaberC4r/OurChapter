@@ -7,7 +7,7 @@ using OurChapter.Infrastructure.Persistence;
 
 namespace OurChapter.IntegrationTests;
 
-// Opt-in Docker Desktop check. Both services receive only the SQL Testcontainer's connection.
+// Both services receive only the SQL Testcontainer's connection.
 public sealed partial class Flows
 {
     [Fact]
@@ -46,7 +46,8 @@ public sealed partial class Flows
         async Task<string> Run(string service)
         {
             string[] publish = service == "api" ? ["-p", "127.0.0.1::8080"] : [];
-            var id = await Docker(["compose", "-p", project!, "run", "--rm", "-d", "--no-deps", "-e", "ConnectionStrings__Database", .. publish, service]);
+            string[] files = OperatingSystem.IsLinux() ? ["-f", "docker-compose.yml", "-f", "deploy/compose.test.yml"] : [];
+            var id = await Docker(["compose", .. files, "-p", project!, "run", "--rm", "-d", "--no-deps", "-e", "ConnectionStrings__Database", .. publish, service]);
             Assert.Matches("^[0-9a-f]{64}$", id);
             started.Add(id);
             return id;

@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using OurChapter.Application.Library;
 namespace OurChapter.Infrastructure.Media;
 
-internal sealed class Reconcile(StorageMaintenance storage, OurChapterDbContext db, TimeProvider clock, Access access, PrivateStorage files) : IJobHandler
+internal sealed class Reconcile(StorageMaintenance storage, OurChapterDbContext db, TimeProvider clock, Access access, IPrivateVolume files) : IJobHandler
 {
     public string Kind => "reconcile";
     public async Task Run(Job job, CancellationToken ct)
@@ -74,7 +74,7 @@ internal sealed class Reconcile(StorageMaintenance storage, OurChapterDbContext 
     }
 }
 
-internal sealed class RetirePreviews(OurChapterDbContext db, PrivateStorage files) : IJobHandler
+internal sealed class RetirePreviews(OurChapterDbContext db, IPrivateVolume files) : IJobHandler
 {
     public string Kind => "retire-previews";
     public async Task Run(Job job, CancellationToken ct)
@@ -89,7 +89,7 @@ internal sealed class RetirePreviews(OurChapterDbContext db, PrivateStorage file
     }
 }
 
-internal sealed class Derivatives(OurChapterDbContext db, Operations operations, Actor actor, Access access, PrivateStorage files,
+internal sealed class Derivatives(OurChapterDbContext db, Operations operations, Actor actor, Access access, IPrivateVolume files,
     Application.Library.StorageLimits limits, TimeProvider time) : StagedJob(files)
 {
     public override string Kind => "derivatives";

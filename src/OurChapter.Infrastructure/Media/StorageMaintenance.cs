@@ -3,7 +3,7 @@ using OurChapter.Application.Governance;
 using System.Security.Cryptography;
 namespace OurChapter.Infrastructure.Media;
 
-public sealed class StorageMaintenance(OurChapterDbContext db, PrivateStorage files, StorageLimits limits, TimeProvider clock)
+public sealed class StorageMaintenance(OurChapterDbContext db, IPrivateVolume files, StorageLimits limits, TimeProvider clock)
 {
     public async Task<int> Sweep(CancellationToken ct)
     {
@@ -47,7 +47,8 @@ public sealed class StorageMaintenance(OurChapterDbContext db, PrivateStorage fi
     }
     private async Task ReconcileStages(DateTimeOffset cutoff, CancellationToken ct)
     {
-        var abandoned = await db.Artifacts.Where(a => !a.Published && a.Created < cutoff &&
+        var abandoned = await db.Artifacts.Where(a => !a.Published && (a.Created < cutoff ||
+            db.Jobs.Any(j => j.Id == a.JobId && j.Done)) &&
             !db.Jobs.Any(j => j.Id == a.JobId && j.Lease != null)).OrderBy(a => a.Created).Take(100).ToListAsync(ct);
         foreach (var row in abandoned)
         {

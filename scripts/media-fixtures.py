@@ -29,6 +29,34 @@ with pymupdf.open() as pdf:
 
 if "--large" in sys.argv[2:]:
     from PIL import Image
+    import struct
+    # Legal container padding isolates the transport and scanner byte limits
+    # from duration and pixel limits. Keep memory independent of file size.
+    limits = root / "limits"
+    limits.mkdir()
+    with (limits / "video.mp4").open("wb") as out:
+        out.write((root / "photo.mp4").read_bytes())
+        out.write(struct.pack(">I4s", 500_000_000 - out.tell(), b"free"))
+        out.truncate(500_000_000)
+    with (limits / "audio.wav").open("wb") as out:
+        wav = (root / "track.wav").read_bytes()
+        out.write(b"RIFF" + struct.pack("<I", 99_999_992) + wav[8:])
+        out.write(b"JUNK" + struct.pack("<I", 100_000_000 - len(wav) - 8))
+        out.truncate(100_000_000)
+    with (limits / "photo.jpg").open("wb") as out:
+        jpeg = (root / "photo.jpg").read_bytes()
+        out.write(jpeg[:2])
+        remaining = 25_000_000 - len(jpeg)
+        while remaining:
+            size = min(64000, remaining)
+            if 0 < remaining - size < 4:
+                size -= 4
+            out.write(b"\xff\xfe" + struct.pack(">H", size - 2) + b"a" * (size - 4))
+            remaining -= size
+        out.write(jpeg[2:])
+    with (limits / "note.txt").open("wb") as out:
+        for _ in range(50):
+            out.write(b"test\n" * 200_000)
     photos = root / "print"
     photos.mkdir()
     for i in range(12):

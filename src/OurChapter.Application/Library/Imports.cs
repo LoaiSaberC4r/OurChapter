@@ -3,7 +3,7 @@ using OurChapter.Application.Governance;
 namespace OurChapter.Application.Library;
 
 public sealed record ImportEntry(Guid Id, MemoryContent Content);
-public sealed record ImportFile(Guid Key, string Mime, long Size, string Digest, Chunk[] Chunks);
+public sealed record ImportFile(Guid Key, string Mime, long Size, string Digest, Chunk[] Chunks, bool Voice = false);
 public sealed record ImportCategory(Guid Id, string Name, string? Arabic);
 public sealed record ImportManifest(int Schema, ImportEntry[] Memories, ImportFile[] Files, ImportCategory[]? Categories = null);
 public sealed record SuggestedGroup(DateOnly Date, Guid[] Memories);
@@ -35,9 +35,9 @@ public sealed class Imports(IStore db, Actor actor, Operations operations, TimeP
         var data = Parse(row);
         var hashes = data.Files.Select(f => f.Digest).ToArray();
         var media = await db.Assets.Where(a => a.SpaceId == actor.Space && a.Scope == "shared" && a.Deleted == null &&
-            a.State == "ready" && hashes.Contains(a.Digest!)).Select(a => new { a.Id, a.Digest, a.Mime }).ToListAsync(ct);
+            a.State == "ready" && hashes.Contains(a.Digest!)).OrderBy(a => a.Id).Select(a => new { a.Id, a.Digest, a.Mime, a.Voice }).ToListAsync(ct);
         var files = data.Files.Select(f => new PreviewFile(f.Key, f.Mime, f.Size,
-            media.FirstOrDefault(a => a.Digest == f.Digest && a.Mime == f.Mime)?.Id)).ToArray();
+            media.FirstOrDefault(a => a.Digest == f.Digest && a.Mime == f.Mime && a.Voice == f.Voice)?.Id)).ToArray();
         var categories = await db.Categories.AsNoTracking().Where(c => c.SpaceId == actor.Space && c.Deleted == null && !c.Hidden)
             .Select(c => new ImportCategory(c.Id, c.Name, c.Arabic)).ToArrayAsync(ct);
         var suggestions = new Dictionary<Guid, Guid>();
@@ -93,17 +93,17 @@ public sealed class Imports(IStore db, Actor actor, Operations operations, TimeP
         var hashes = source.Files.Where(f => needed.Contains(f.Key)).Select(f => f.Digest).Distinct().ToArray();
         var matches = await db.Assets.AsNoTracking().Where(a => a.SpaceId == actor.Space && a.Scope == "shared" &&
             a.State == "ready" && a.Deleted == null && hashes.Contains(a.Digest!)).OrderBy(a => a.Id)
-            .Select(a => new { a.Id, a.Mime, a.Digest }).ToListAsync(ct);
-        var byHash = matches.GroupBy(a => (a.Mime, a.Digest!)).ToDictionary(g => g.Key, g => g.First().Id);
+            .Select(a => new { a.Id, a.Mime, a.Digest, a.Voice }).ToListAsync(ct);
+        var byHash = matches.GroupBy(a => (a.Mime, a.Digest!, a.Voice)).ToDictionary(g => g.Key, g => g.First().Id);
         foreach (var f in source.Files.Where(f => needed.Contains(f.Key)))
         {
-            if (byHash.TryGetValue((f.Mime, f.Digest), out var existing))
+            if (byHash.TryGetValue((f.Mime, f.Digest, f.Voice), out var existing))
             {
                 Require(request.ReuseDuplicates, "import.duplicate", 409);
                 remap.Add(f.Key, existing);
                 continue;
             }
-            var a = Asset.Start(actor.User, actor.Space, "shared", f.Mime, f.Size, clock.GetUtcNow());
+            var a = Asset.Start(actor.User, actor.Space, "shared", f.Mime, f.Size, clock.GetUtcNow(), f.Voice);
             Require(a.Size <= limits.Limit(a.Kind), "media.limit", 413);
             foreach (var part in f.Chunks)
             {
@@ -123,7 +123,7 @@ public sealed class Imports(IStore db, Actor actor, Operations operations, TimeP
             });
             remap.Add(f.Key, a.Id);
             media.Add(a.Id);
-            byHash[(f.Mime, f.Digest)] = a.Id;
+            byHash[(f.Mime, f.Digest, f.Voice)] = a.Id;
         }
         var local = needed.Except(remap.Keys).ToArray();
         await Assets.RequireReady(db, actor.Space, local, null, ct);

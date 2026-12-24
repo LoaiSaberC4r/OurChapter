@@ -61,9 +61,11 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
 
     public async Task<Receipt> Apply(Guid book, ApplyLayout command, CancellationToken ct)
     {
-        if (await studio.Duplicate(book, command.Operation, "save", ct) is { } prior) return prior;
+        var hash = Library.Operations.Fingerprint(command);
+        if (await studio.Duplicate(book, command.Operation, "save", hash, ct) is { } prior) return prior;
         var catalog = Found(await db.Catalog.AsNoTracking().SingleOrDefaultAsync(x => x.Id == command.CatalogId &&
-            x.Published && (x.Kind == "template" || x.Kind == "theme"), ct));
+            x.Published && (x.Kind == "template" || x.Kind == "theme" || x.Kind == "frame" ||
+            x.Kind == "sticker" || x.Kind == "decoration" || x.Kind == "background" || x.Kind == "font"), ct));
         var current = await studio.Get(book, ct);
         var json = Found(catalog.Definition);
         var pages = current.Design.Pages.ToList();
@@ -82,7 +84,7 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
             }
             next = current.Design with { Pages = pages.ToArray(), Template = key };
         }
-        else
+        else if (catalog.Kind == "theme")
         {
             var palette = Theme(json);
             next = current.Design with
@@ -95,6 +97,24 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
                 }).ToArray()
             };
         }
-        return await studio.Save(book, new(command.Operation, command.Version, next), ct);
+        else
+        {
+            // Copy a validated definition into one page. Later retirement or
+            // editing of the catalog entry cannot change this saved revision.
+            ValidateCatalog(catalog.Kind, json);
+            var index = pages.FindIndex(p => p.Id == command.Page);
+            Require(index >= 0, "missing", 404);
+            var page = pages[index];
+            pages[index] = catalog.Kind switch
+            {
+                "background" => page with { Background = json },
+                "font" => page with { Elements = page.Elements.Select(e =>
+                    e.Kind is "text" or "date" ? e with { Font = json } : e).ToArray() },
+                _ => page with { Elements = [.. page.Elements,
+                    JsonSerializer.Deserialize<Element>(json, JsonSerializerOptions.Web)! with { Id = Guid.NewGuid() }] }
+            };
+            next = current.Design with { Pages = pages.ToArray() };
+        }
+        return await studio.Save(book, new(command.Operation, command.Version, next), null, hash, ct, catalog);
     }
 }

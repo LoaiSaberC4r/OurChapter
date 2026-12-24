@@ -96,7 +96,9 @@ public static class Registration
             limits.ChunkBytes is <= 0 or > 16_777_216 || limits.Batch is < 1 or > 20 || limits.IdleHours is < 1 or > 720)
             throw new InvalidOperationException("Invalid private storage limits");
         services.AddSingleton(limits);
-        services.AddSingleton<Media.PrivateStorage>().AddSingleton<Application.Library.IObjects>(p => p.GetRequiredService<Media.PrivateStorage>());
+        services.AddSingleton<Media.PrivateStorage>()
+            .AddSingleton<Media.IPrivateVolume>(p => p.GetRequiredService<Media.PrivateStorage>())
+            .AddSingleton<IObjects>(p => p.GetRequiredService<Media.IPrivateVolume>());
         services.AddScoped<IJobHandler, Media.Processor>();
         services.AddHttpClient<Journey.PushTransport>(c => c.Timeout = TimeSpan.FromSeconds(15))
             .RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });

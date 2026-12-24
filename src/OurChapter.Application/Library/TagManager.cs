@@ -58,20 +58,27 @@ public sealed class TagManager(IStore db, Actor actor, TimeProvider clock) : IHa
             target = source;
         }
         var all = db.MemoryTags.Where(l => l.SpaceId == actor.Space);
-        for (var offset = 0; ; offset += 100)
+        var now = clock.GetUtcNow();
+        Guid? after = null;
+        while (true)
         {
-            var links = await all.Where(l => l.TagId == source.Id).OrderBy(l => l.MemoryId).Skip(offset).Take(100).ToListAsync(ct);
+            var links = await all.Where(l => l.TagId == source.Id && (after == null || l.MemoryId.CompareTo(after.Value) > 0))
+                .OrderBy(l => l.MemoryId).Take(100).ToListAsync(ct);
             if (links.Count == 0) break;
             var ids = links.Select(l => l.MemoryId).ToArray();
-            var existing = await all.Where(l => l.TagId == change.MergeInto && ids.Contains(l.MemoryId)).Select(l => l.MemoryId).ToListAsync(ct);
+            HashSet<Guid> existing = change.MergeInto == null ? [] :
+                await all.Where(l => l.TagId == change.MergeInto && ids.Contains(l.MemoryId)).Select(l => l.MemoryId).ToHashSetAsync(ct);
             foreach (var memory in await db.Memories.Where(m => m.SpaceId == actor.Space && ids.Contains(m.Id)).ToListAsync(ct))
             {
                 var values = memory.Tags.Where(t => SearchText.Key(t) != old);
                 if (target != null) values = values.Append(target.Name);
-                memory.ChangeTags(values.ToArray(), actor.User, clock.GetUtcNow());
+                memory.ChangeTags(values.DistinctBy(SearchText.Key).ToArray(), actor.User, now);
                 if (change.MergeInto.HasValue && !existing.Contains(memory.Id)) db.MemoryTags.Add(new(actor.Space, memory.Id, target!.Id));
             }
             if (target != source) db.MemoryTags.RemoveRange(links);
+            after = links[^1].MemoryId;
+            await db.FlushTagBatch(ct);
+            if (links.Count < 100) break;
         }
         if (target != source) db.Tags.Remove(source);
         return new(target?.Id ?? source.Id, target?.Version ?? source.Version);

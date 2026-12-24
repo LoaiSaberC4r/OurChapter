@@ -13,8 +13,8 @@ public static class BookRoutes
         books.MapGet("/", (bool? draft, int? offset, Studio h, CancellationToken ct) => h.List(draft, offset ?? 0, ct));
         books.MapGet("/{id:guid}", (Guid id, Studio h, CancellationToken ct) => h.Get(id, ct));
         books.MapPost("/", (NewBook r, Studio h, CancellationToken ct) => h.Create(r, ct));
-        books.MapPost("/quick", async (QuickBook r, Studio h, CancellationToken ct) => await h.Create(new(r.Operation, await h.Import(r.Title, r.Memories, ct)), ct));
-        books.MapPost("/{id:guid}/duplicate", async (Guid id, Guid operation, Studio h, CancellationToken ct) => await h.Create(new(operation, (await h.Get(id, ct)).Design), ct));
+        books.MapPost("/quick", (QuickBook r, Studio h, CancellationToken ct) => h.Quick(r, ct));
+        books.MapPost("/{id:guid}/duplicate", (Guid id, Guid operation, Studio h, CancellationToken ct) => h.Copy(id, operation, ct));
         books.MapGet("/{id:guid}/pages/{page:guid}/source", (Guid id, Guid page, SourceChanges h, CancellationToken ct) => h.Preview(id, page, ct));
         books.MapPost("/{id:guid}/pages/{page:guid}/source", (Guid id, Guid page, RefreshSource r, SourceChanges h, CancellationToken ct) => h.Apply(id, page, r, ct));
         books.MapPost("/{id:guid}/revisions/{number:int}/restore", (Guid id, int number, Transition r, SourceChanges h, CancellationToken ct) => h.Restore(id, number, r, ct));

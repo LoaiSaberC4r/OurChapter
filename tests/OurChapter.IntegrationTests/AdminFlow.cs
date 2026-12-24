@@ -112,6 +112,28 @@ public sealed partial class Flows
         Assert.Equal(palette.Background, page.Background);
         Assert.Equal("ذكرى", page.Elements.Single().Text);
         Assert.Equal("serif", page.Elements.Single().Font);
+        foreach (var kind in new[] { "frame", "decoration", "sticker", "background", "font" })
+        {
+            var definition = kind switch
+            {
+                "background" => "#AABBCC",
+                "font" => "monospace",
+                _ => JsonSerializer.Serialize(new Element(Guid.NewGuid(), kind, 20, 30, 80, 70, 4,
+                    Icon: kind == "frame" ? "ellipse" : "heart", Color: "#990011"))
+            };
+            var input = data with { Kind = kind, Definition = definition, RightsConfirmed = true };
+            var item = await Create(editor, catalog, input);
+            var command = new ApplyLayout(Guid.NewGuid(), saved.Version, item.Id, page.Id);
+            await Create(owner, layout, command);
+            (await editor.PutAsJsonAsync(Api + catalog + "/" + item.Id, input with { Version = 1, Published = false }, Ct)).EnsureSuccessStatusCode();
+            saved = (await owner.GetFromJsonAsync<BookView>(Api + path, Ct))!;
+            Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsJsonAsync(Api + layout,
+                command with { Operation = Guid.NewGuid(), Version = saved.Version }, Ct)).StatusCode);
+        }
+        var decorated = saved.Design.Pages.Last();
+        Assert.Equal("#AABBCC", decorated.Background);
+        Assert.Equal("monospace", decorated.Elements.First().Font);
+        Assert.Equal(new[] { "oval-frame", "heart", "heart" }, decorated.Elements.Skip(1).Select(e => e.Primitive()));
         Assert.Equal(HttpStatusCode.Forbidden, (await editor.GetAsync(Api + path, Ct)).StatusCode);
     }
 }

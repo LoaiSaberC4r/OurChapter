@@ -12,7 +12,7 @@ internal static class Inspection
         return $"scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease";
     }
 
-    public static async Task<long> Hash(string[] source, PrivateStorage files, CancellationToken ct)
+    public static async Task<long> Hash(string[] source, IPrivateVolume files, CancellationToken ct)
     {
         var key = Guid.NewGuid();
         try

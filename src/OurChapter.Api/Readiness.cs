@@ -2,7 +2,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OurChapter.Infrastructure.Media;
 namespace OurChapter.Api;
 
-internal sealed class StorageHealth(PrivateStorage files) : IHealthCheck
+internal sealed class StorageHealth(IPrivateVolume files) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct)
     {

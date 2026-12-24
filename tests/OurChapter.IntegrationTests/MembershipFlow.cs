@@ -45,6 +45,39 @@ public sealed partial class Flows
         return (space.Id, photo.Id, memory);
     }
 
+    [Fact]
+    public async Task MemoryAcceptsOneHundredDistinctPhotoReferencesWithAPrimary()
+    {
+        using var client = FreshClient();
+        var (space, photo, memory) = await WithMemory(client);
+        var prior = (await client.GetFromJsonAsync<MemoryView>(Api + "memories/" + memory.Id, Ct))!;
+        var user = (await client.GetFromJsonAsync<Profile>(Api + "account", Ct))!.Id;
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var now = scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow();
+        var storage = scope.ServiceProvider.GetRequiredService<Infrastructure.Media.PrivateStorage>();
+        var path = storage.FilePath(photo, "original");
+        var length = (int)new FileInfo(path).Length;
+        var ids = new List<Guid> { photo };
+        for (int i = 0; i < 100; i++)
+        {
+            var copy = Asset.Start(user, space, "shared", "image/jpeg", length, now);
+            copy.Append(0, length);
+            copy.Process(64, 64);
+            foreach (var variant in new[] { "original", "thumb" }) File.Copy(path, storage.FilePath(copy.Id, variant));
+            db.Assets.Add(copy);
+            ids.Add(copy.Id);
+        }
+        await db.SaveChangesAsync(Ct);
+        var input = prior.Content with { Photos = ids.Take(100).ToArray(), Primary = ids[99] };
+        var result = await Create(client, "memories", input);
+        var saved = (await client.GetFromJsonAsync<MemoryView>(Api + "memories/" + result.Id, Ct))!;
+        Assert.Equal(input.Photos, saved.Content.Photos);
+        Assert.Equal(input.Primary, saved.Content.Primary);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Api + "memories", input with { Photos = ids.ToArray() }, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Api + "memories", input with { Primary = null }, Ct)).StatusCode);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
