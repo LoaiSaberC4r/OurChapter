@@ -13,6 +13,13 @@ jobs:
       EMAIL_ENABLED: 'false'
       EmailOutbox__Enabled: 'false'
     steps:
+      - name: Reserve space for SQL Server, backup restores and media
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          # Only on GitHub's disposable Ubuntu VM. No mobile or Haskell builds here.
+          sudo rm -rf -- /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          df -h /
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -27,10 +34,13 @@ jobs:
       - run: dotnet list OurChapter.sln package --vulnerable --include-transitive --no-restore
       - name: Build the three disposable hosts
         run: |
+          docker pull mcr.microsoft.com/mssql/server:2022-latest
           export MSSQL_SA_PASSWORD="$(openssl rand -hex 24)Az1!"
           export OC_SIGNING_KEY="$(openssl rand -base64 48)"
           docker compose -p "$OC_TEST_COMPOSE_PROJECT" config --quiet
           docker compose -p "$OC_TEST_COMPOSE_PROJECT" build api worker scanner
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then docker builder prune --all --force; fi
+          df -h /
           docker run -d --rm --name oc-test-scan -p 127.0.0.1:3310:3310 "$OC_TEST_COMPOSE_PROJECT-scanner"
       - name: Install the full test dependencies
         run: |
@@ -63,6 +73,7 @@ jobs:
           exit 1
       - name: Run all backend checks
         run: |
+          df -h /
           dotnet test OurChapter.sln -c Release --no-build --logger trx --results-directory results
           python scripts/check-results.py results
           python scripts/inspect-print.py
