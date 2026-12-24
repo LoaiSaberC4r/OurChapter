@@ -59,11 +59,19 @@ public sealed partial class Flows
             var endpoint = await Docker("port", api, "8080/tcp");
             Assert.StartsWith("127.0.0.1:", endpoint);
             using var client = new HttpClient { BaseAddress = new Uri("http://" + endpoint), Timeout = TimeSpan.FromSeconds(10) };
-            for (int i = 0; i < 20; i++)
+            using var startup = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            startup.CancelAfter(TimeSpan.FromSeconds(90));
+            while (true)
             {
-                try { if ((await client.GetAsync("/health/live", Ct)).IsSuccessStatusCode) break; }
+                try
+                {
+                    using var probe = await client.GetAsync("/health/live", startup.Token);
+                    if (probe.IsSuccessStatusCode) break;
+                }
                 catch (HttpRequestException) { }
-                await Task.Delay(500, Ct);
+                catch (OperationCanceledException) when (!startup.IsCancellationRequested) { }
+                Assert.Equal("true", await Docker("inspect", "-f", "{{.State.Running}}", api));
+                await Task.Delay(500, startup.Token);
             }
             foreach (var route in new[] { "/health/live", "/health/ready", "/openapi/v1.json" })
                 (await client.GetAsync(route, Ct)).EnsureSuccessStatusCode();

@@ -38,7 +38,10 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
     private readonly string scratch = Directory.CreateTempSubdirectory("oc-sql-check-").FullName;
     public SqlFixture()
     {
-        var builder = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest");
+        // Backup verification also starts an isolated server. Keep SQL buffer
+        // pools bounded when both servers share Docker with clamd and Chromium.
+        var builder = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
+            .WithEnvironment("MSSQL_MEMORY_LIMIT_MB", "2048");
         if (Environment.GetEnvironmentVariable("OC_BACKUP_CHECK") == "1")
         {
             var exchange = Directory.CreateDirectory(Path.Combine(scratch, "work")).FullName;

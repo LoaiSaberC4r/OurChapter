@@ -35,7 +35,7 @@ public sealed partial class Flows
         command.CommandText = "SELECT Id FROM publishing.Exports WITH (HOLDLOCK, ROWLOCK) WHERE Id=@id";
         command.Parameters.AddWithValue("@id", export.Id);
         Assert.Equal(export.Id, await command.ExecuteScalarAsync(Ct));
-        command.CommandText = """
+        const string blocked = """
             SELECT COUNT(*) FROM sys.dm_exec_requests r
             JOIN sys.dm_exec_sessions s ON r.session_id=s.session_id
             WHERE r.blocking_session_id=@@SPID AND s.program_name=@worker AND r.wait_type LIKE 'LCK[_]M[_]%'
@@ -59,9 +59,19 @@ public sealed partial class Flows
         var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(40));
+        timeout.CancelAfter(TimeSpan.FromSeconds(90));
         try
         {
+            // Keep cold CLR/host startup separate from the SQL lock deadline.
+            command.CommandText = "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE program_name=@worker";
+            while ((int)(await command.ExecuteScalarAsync(timeout.Token))! == 0)
+            {
+                Assert.False(process.HasExited, "Worker exited before opening its SQL session");
+                await Task.Delay(100, timeout.Token);
+            }
+            TestContext.Current.TestOutputHelper?.WriteLine("Worker SQL session connected");
+            timeout.CancelAfter(TimeSpan.FromSeconds(40));
+            command.CommandText = blocked;
             while ((int)(await command.ExecuteScalarAsync(timeout.Token))! == 0)
             {
                 Assert.False(process.HasExited, "Worker exited before the publication update");
