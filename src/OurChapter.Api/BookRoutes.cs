@@ -18,8 +18,10 @@ public static class BookRoutes
         books.MapGet("/{id:guid}/pages/{page:guid}/source", (Guid id, Guid page, SourceChanges h, CancellationToken ct) => h.Preview(id, page, ct));
         books.MapPost("/{id:guid}/pages/{page:guid}/source", (Guid id, Guid page, RefreshSource r, SourceChanges h, CancellationToken ct) => h.Apply(id, page, r, ct));
         books.MapPost("/{id:guid}/revisions/{number:int}/restore", (Guid id, int number, Transition r, SourceChanges h, CancellationToken ct) => h.Restore(id, number, r, ct));
-        books.MapGet("/playback", () => new { requiresGesture = true, exclusiveAudio = true, pauseSoundtrackDuringPageAudio = true,
-            resumePreviousSoundtrack = true, videoThumbnail = "?preview=true", playback = "?playback=true", transitions = new[] { "flip", "slide", "fade" } });
+        books.MapGet("/playback", (Actor actor) => new {
+            rights = Application.Publishing.MediaRights.For(actor.Language), requiresGesture = true, exclusiveAudio = true, pauseSoundtrackDuringPageAudio = true,
+            resumePreviousSoundtrack = true, volume = new { minimum = 0, maximum = 1, initial = 1 }, loop = true,
+            animations = new[] { "fade", "slide", "zoom", "pulse" }, videoThumbnail = "?preview=true", playback = "?playback=true", transitions = new[] { "flip", "slide", "fade" } });
         books.MapPost("/{id:guid}/layout", (Guid id, ApplyLayout r, Layouts h, CancellationToken ct) => h.Apply(id, r, ct));
         books.MapPut("/{id:guid}/canvas", (Guid id, BookEdit r, Studio h, CancellationToken ct) => h.Save(id, r, ct));
         books.MapPut("/{id:guid}/pages", (Guid id, PageEdit r, Studio h, CancellationToken ct) => h.Page(id, r, ct));

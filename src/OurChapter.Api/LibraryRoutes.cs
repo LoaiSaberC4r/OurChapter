@@ -31,7 +31,7 @@ public static class LibraryRoutes
         media.MapGet("/uploads/{id:guid}", (Guid id, Assets h, CancellationToken ct) => h.Status(id, ct));
         media.MapPut("/uploads/{id:guid}", (Guid id, long offset, HttpRequest r, Assets h, CancellationToken ct) => h.Append(id, offset, r.ContentLength, r.Body, ct)).Accepts<Stream>("application/octet-stream");
         media.MapGet("/", (int? offset, Assets h, CancellationToken ct) => h.List(offset ?? 0, ct));
-        media.MapGet("/{id:guid}", async (Guid id, bool? preview, bool? original, bool? playback, Assets h, CancellationToken ct) => File(await h.Read(id, preview ?? false, original ?? false, ct, playback ?? false)));
+        media.MapGet("/{id:guid}", async (Guid id, bool? preview, bool? original, bool? playback, string? size, Assets h, CancellationToken ct) => File(await h.Read(id, preview ?? false, original ?? false, ct, playback ?? false, size)));
         var categories = api.MapGroup("/categories").WithTags("Categories");
         categories.MapGet("/", (Categories h, CancellationToken ct) => h.List(ct));
         categories.MapPost("/{id:guid}/reset", (Guid id, int version, Categories h, CancellationToken ct) => h.Reset(id, version, ct));

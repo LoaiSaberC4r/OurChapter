@@ -5,15 +5,23 @@ $spec = Get-Content -LiteralPath $Document -Raw -Encoding utf8 | ConvertFrom-Jso
 function Get-OperationAccess([string]$method,[string]$path) {
     switch -Regex ($path) {
         '/auth/(register|login|refresh|verify/|reset/)' {return "Anonymous"}
+        '/admin/(permissions|accounts/\{id\}/permissions)' {return "permissions.manage"}
+        '/admin/backups' {return "backup.manage"}
+        '/admin/search' {return "search.manage"}
+        '/admin/security' {return "security.read"}
+        '/admin/storage' {return "storage.manage"}
         '/admin/accounts' {return "accounts.manage"}
         '/admin/catalog' {return "catalog.manage"}
         '/admin/support' {return "support.manage"}
         '/admin/couples' {return "couples.read"}
         '/admin/settings' {return "settings.manage"}
-        '/admin/(stats|health)' {return "platform.read"}
+        '/admin/(stats|statistics|health)' {return "platform.read"}
         '/admin/audit' {return "audit.read"}
-        '/admin/jobs/' {return "jobs.retry"}
+        '/admin/jobs/\{id\}/retry' {return "jobs.retry"}
+        '/admin/jobs' {return "jobs.manage"}
+        '/(imports|search/saved|books/generation/jobs|memories/bulk-operations)' {return "Requester and active membership"}
         '/notifications/\{id\}/target$' {return "Recipient and current target access"}
+        '/privacy/\{id\}' {return "Claimant only"}
         '/(account|auth/logout|locale|catalog|notifications|support)' {return "Account"}
         '/books/playback$' {return "Account"}
         '/media/\{id\}/dependencies$' {return "Space member"}

@@ -41,7 +41,7 @@ public sealed partial class Flows
         {
             var memory = Memory.Create(space.Id, new MemoryContent($"ذكرى {i}", new DateOnly(2018, 1, 1).AddDays(i), [photo], [category],
                 Description: "Example", Location: $"City {i % 10}", Tags: ["sample"]));
-            memory.Record(profile.Id, DateTimeOffset.UtcNow, true);
+            memory.Record(profile.Id, sp.GetRequiredService<TimeProvider>().GetUtcNow(), true);
             db.Memories.Add(memory);
         }
         await db.SaveChangesAsync(Ct);
@@ -80,13 +80,75 @@ public sealed partial class Flows
             for (int j = 0; j < 20; j++) samples.Add(await Measure(paths[i]));
             Report(labels[i], samples);
         }
+        foreach (var path in new[] { "search?q=" + Uri.EscapeDataString("ذكرى"), "activities" })
+        {
+            await Measure(path);
+            var samples = new List<double>();
+            for (var i = 0; i < 20; i++) samples.Add(await Measure(path));
+            Report(path.Split('?')[0], samples);
+        }
         var concurrent = new List<double>();
         for (int i = 0; i < 10; i++) concurrent.AddRange(await Task.WhenAll(paths.Skip(1).Select(Measure)));
         Report("five-parallel", concurrent);
+        var chosen = await db.Memories.Where(m => m.SpaceId == space.Id).OrderBy(m => m.Date).Take(100).Select(m => m.Id).ToArrayAsync(Ct);
+        var compose = Stopwatch.StartNew();
+        var generated = await Create(client, "books/generation/jobs", new Application.Books.Generate(Guid.NewGuid(), "100 memories",
+            "selectedMemories", chosen, Styles: ["photoFirst"]));
+        await ProcessJobs();
+        var proposal = await client.GetFromJsonAsync<Application.Books.Proposals>(Api + $"books/generation/jobs/{generated.Id}/proposals", Ct);
+        Assert.Equal(101, Assert.Single(proposal!.Choices).Design.Pages.Count(p => p.Elements.Any(e => e.Kind == "photo")));
+        results.Add("compose-100-memories-ms " + compose.ElapsedMilliseconds);
         var job = await Create(client, "exports", new OutputRequest(Guid.NewGuid(), "pdf", book.Id));
         var timer = Stopwatch.StartNew();
         await ProcessJobs();
         results.Add("queue-drain-including-500-page-pdf-ms " + timer.ElapsedMilliseconds);
+        if (Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES") is string fixtures &&
+            Directory.Exists(Path.Combine(fixtures, "print")))
+        {
+            var photos = Directory.GetFiles(Path.Combine(fixtures, "print"), "*.jpg").Order().ToArray();
+            var uploads = photos.Select(f => new Upload("shared", "image/jpeg", new FileInfo(f).Length)).ToArray();
+            var url = Api + "media/uploads";
+            var batch = (await (await client.PostAsJsonAsync(url, uploads, Ct)).EnsureSuccessStatusCode()
+                .Content.ReadFromJsonAsync<UploadState[]>(Ct))!;
+            timer.Restart();
+            for (int i = 0; i < photos.Length; i++)
+            {
+                var bytes = await File.ReadAllBytesAsync(photos[i], Ct);
+                const int chunk = 4 * 1024 * 1024;
+                for (int offset = 0; offset < bytes.Length; offset += chunk)
+                {
+                    using var content = new ByteArrayContent(bytes, offset, Math.Min(chunk, bytes.Length - offset));
+                    (await client.PutAsync(url + "/" + batch[i].Id + "?offset=" + offset, content, Ct)).EnsureSuccessStatusCode();
+                }
+            }
+            await ProcessJobs();
+            results.Add($"photos {photos.Length} bytes {uploads.Sum(u => u.Size)} largest {uploads.Max(u => u.Size)} upload-scan-derivatives-ms {timer.ElapsedMilliseconds}");
+            var memories = new List<Guid>();
+            for (int i = 0; i < 24; i++)
+            {
+                var entry = Memory.Create(space.Id, new MemoryContent($"Album {i}", new DateOnly(2024, 1, i + 1),
+                    [batch[i % batch.Length].Id], [category]));
+                entry.Record(profile.Id, sp.GetRequiredService<TimeProvider>().GetUtcNow(), true);
+                db.Memories.Add(entry);
+                memories.Add(entry.Id);
+            }
+            await db.SaveChangesAsync(Ct);
+            const string generation = "books/generation/jobs";
+            timer.Restart();
+            var request = await Create(client, generation, new Application.Books.Generate(Guid.NewGuid(), "Photos",
+                "selectedMemories", memories.ToArray(), Styles: ["photoFirst"]));
+            await ProcessJobs();
+            var accepted = await Create(client, $"{generation}/{request.Id}/accept", new { Operation = Guid.NewGuid(), Index = 0 });
+            results.Add("album-generation-accept-ms " + timer.ElapsedMilliseconds);
+            timer.Restart();
+            var album = await Create(client, "exports", new OutputRequest(Guid.NewGuid(), "pdf", accepted.Id,
+                new PrintSettings(HighQuality: true, PageNumbers: true)));
+            await ProcessJobs();
+            var bytesPdf = await client.GetByteArrayAsync(Api + $"exports/{album.Id}/download", Ct);
+            using var printed = PdfDocument.Open(bytesPdf);
+            Assert.Equal(25, printed.GetPages().Count(page => page.NumberOfImages > 0));
+            results.Add($"album-pages {printed.NumberOfPages} pdf-bytes {bytesPdf.Length} export-download-inspect-ms {timer.ElapsedMilliseconds}");
+        }
         results.Add("process-peak-working-set-bytes " + Process.GetCurrentProcess().PeakWorkingSet64);
         await File.WriteAllLinesAsync(Path.Combine(root!, "load.log"), results, Ct);
         var data = await client.GetByteArrayAsync(Api + "exports/" + job.Id + "/download", Ct);

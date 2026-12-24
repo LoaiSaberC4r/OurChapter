@@ -27,6 +27,15 @@ public sealed class Space : Versioned
         return new Member(Id, user, 2);
     }
     public Member Founder(Guid user) => new(Id, user, 1);
+    public void Erase()
+    {
+        Rule.Require(Restricted, "denied", 403);
+        Name = "Erased";
+        PhotoId = Guid.Empty;
+        Since = Engagement = Wedding = SpecialDate = null;
+        Story = Color = Theme = null;
+        Version++;
+    }
     public void Restrict() { Restricted = true; Version++; }
     public void Edit(int version, string name, Guid photo, DateOnly? since, string? story, string? theme, DateOnly? specialDate, DateOnly? engagement = null, DateOnly? wedding = null, string? color = null)
     {

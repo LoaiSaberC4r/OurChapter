@@ -1,0 +1,201 @@
+using System.Globalization;
+namespace OurChapter.Application.Books;
+
+internal static class Composer
+{
+    // Reserve two em per line for glyph ascenders, wrapping and font fallback.
+    // Page breaks preserve whole graphemes, explicit line breaks and the original text.
+    internal static IEnumerable<string> Split(string text, double width, double height, double font)
+    {
+        var columns = Math.Max(1, (int)(width / font));
+        var lines = Math.Max(1, (int)(height / (2 * font)));
+        int start = 0, line = 1, used = 0;
+        var iterator = StringInfo.GetTextElementEnumerator(text);
+        while (iterator.MoveNext())
+        {
+            var i = iterator.ElementIndex;
+            var newline = text[i] is '\r' or '\n';
+            if (newline || used >= columns)
+            {
+                line++;
+                used = 0;
+            }
+            if (line > lines && i > start)
+            {
+                yield return text[start..i];
+                start = i;
+                line = 1;
+            }
+            if (!newline) used += text[i] == '\t' ? 8 : 1;
+        }
+        if (start < text.Length) yield return text[start..];
+    }
+
+    public static Design Build(Generate r, List<Memory> selected, Dictionary<Guid, string> labels, Dictionary<Guid, Asset> photos,
+        string style, string language, Palette? theme, Design? original)
+    {
+        var culture = CultureInfo.GetCultureInfo(language);
+        string? Chapter(Memory m) => r.Group switch
+        {
+            "year" => m.Date.Year.ToString(culture),
+            "month" => m.Date.ToDateTime(TimeOnly.MinValue).ToString("MMMM yyyy", culture),
+            "category" => m.Categories.Select(c => c.CategoryId).Order().Where(labels.ContainsKey).Select(id => labels[id]).FirstOrDefault(),
+            "location" => m.Location is { Length: <= 200 } ? m.Location : null,
+            _ => null
+        };
+        var size = original?.Size ?? r.Size;
+        var landscape = original?.Landscape ?? r.Landscape;
+        var (width, height) = size == "square" ? (900, 900) : landscape ? (1132, 800) : (800, 1132);
+        var pages = new List<Canvas>();
+        var colors = theme ?? new Palette("#FFFFFF", "#202020", "sans-serif");
+        Element TextBox(string text, int y, int h, int point, string? field = null) =>
+            new(Guid.NewGuid(), "text", 40, y, width - 80, h, 2, Text: text, Color: colors.Text, Font: colors.Font, FontSize: point, SourceField: field);
+        IEnumerable<Canvas> MakePages(Memory memory)
+        {
+            var ordered = memory.Photos.OrderByDescending(p => p.AssetId == memory.Primary).ThenBy(p => p.Position).Select(p => p.AssetId).ToList();
+            var seen = new List<long>();
+            bool Similar(Guid id)
+            {
+                if (photos[id].ImageHash is not long hash) return false;
+                if (seen.Any(value => System.Numerics.BitOperations.PopCount((ulong)(hash ^ value)) <= 4)) return true;
+                seen.Add(hash);
+                return false;
+            }
+            // Deprioritize similar shots without discarding distinct source photographs.
+            ordered = ordered.OrderBy(Similar).ToList();
+            var chapter = Chapter(memory);
+            var first = true;
+            var perPage = style switch { "compact" => 6, "photoFirst" => 1, "storyFirst" => 2, _ => photos[memory.Primary].Height > photos[memory.Primary].Width ? 2 : 4 };
+            var primary = photos[memory.Primary];
+            var paper = size == "A5" ? 148 : 210;
+            var printScale = (double)paper / Math.Min(width, height);
+            var fittedDpi = 25.4 / printScale * Math.Max(primary.Width / (width - 80d), primary.Height / (height - 280d));
+            if (style == "balanced" && fittedDpi < 300) perPage = 4;
+            var description = memory.Description;
+            var point = style == "storyFirst" ? 23 : 18;
+            // Short stories can share the first photograph's page. Preserve
+            // longer descriptions intact on the following text-only pages.
+            var storyHeight = Math.Min(320, (height - 300) / 2);
+            var inline = style != "photoFirst" && !string.IsNullOrEmpty(description) &&
+                !Split(description, width - 80, storyHeight, point).Skip(1).Any();
+            foreach (var group in ordered.Chunk(perPage))
+            {
+                var elements = new List<Element>();
+                if (first)
+                {
+                    var title = string.Join(" ", memory.Title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                    var titleSize = Math.Clamp((int)Math.Sqrt((width - 80) * 135.0 / (2.0 * title.Length)), 12, 22);
+                    elements.Add(TextBox(title, 30, 150, titleSize, "title"));
+                    elements.Add(TextBox(memory.Date.ToString("O"), 185, 40, 16, "date"));
+                }
+                var top = first ? 240 : 40;
+                var bottom = height - 40;
+                if (first && inline)
+                {
+                    bottom -= storyHeight;
+                    elements.Add(TextBox(description!, bottom, storyHeight, point, "description"));
+                }
+                var cols = group.Length == 1 ? 1 : group.Length > 4 ? 3 : 2;
+                if (group.Length == 2 && bottom - top > width * .8 &&
+                    group.All(id => photos[id].Width > photos[id].Height)) cols = 1;
+                var rows = (group.Length + cols - 1) / cols;
+                var cellW = (width - 80) / cols;
+                var cellH = (bottom - top) / rows;
+                for (var i = 0; i < group.Length; i++)
+                    elements.Add(new(Guid.NewGuid(), "photo", 40 + i % cols * cellW, top + i / cols * cellH,
+                        cellW - 8, cellH - 8, 1, Media: group[i], SourceField: group[i] == memory.Primary ? "primary" : null));
+                yield return new(Guid.NewGuid(), width, height, elements.ToArray(), chapter, colors.Background, SourceMemory: memory.Id);
+                first = false;
+            }
+            if (!inline && !string.IsNullOrEmpty(description))
+            {
+                var text = description;
+                foreach (var segment in Split(text, width - 80, height - 120, point))
+                {
+                    yield return new(Guid.NewGuid(), width, height,
+                        [TextBox(segment, 40, height - 80, point, segment.Length == text.Length ? "description" : null)],
+                        chapter, colors.Background, SourceMemory: memory.Id);
+                }
+            }
+        }
+        var cover = selected[0].Primary;
+        if (original == null)
+        {
+            pages.Add(new(Guid.NewGuid(), width, height, [
+                TextBox(r.Title, 40, 200, Math.Clamp((int)Math.Sqrt((width - 80) * 90d / r.Title.Length), 12, 26)),
+                new(Guid.NewGuid(), "photo", 40, 260, width - 80, height - 390, 1, Media: cover),
+                TextBox($"{selected.Min(m => m.Date):yyyy-MM-dd} – {selected.Max(m => m.Date):yyyy-MM-dd}", height - 100, 60, 18)
+            ], Background: colors.Background));
+            // The selection is already in date or explicit manual order. A
+            // translated month label is not a chronological sort key.
+            IEnumerable<Memory> ordered = r.Group is "category" or "location"
+                ? selected.OrderBy(Chapter, StringComparer.Ordinal) : selected;
+            foreach (var memory in ordered)
+                foreach (var page in MakePages(memory))
+                {
+                    Require(pages.Count < 500, "book.limit", 409);
+                    pages.Add(page);
+                }
+            return new(r.Title, pages.ToArray(), cover, r.Theme?.ToString(), Size: size, Landscape: landscape, Language: language);
+        }
+        if (r.Change == "cover")
+        {
+            var first = original.Pages.FirstOrDefault();
+            if (first == null || first.SourceMemory != null || original.Cover == null)
+                return original with { Cover = cover };
+            var updated = first with
+            {
+                Elements = first.Elements.Select(e =>
+                e.Kind == "photo" && e.Media == original.Cover ? e with { Media = cover } : e).ToArray()
+            };
+            return original with { Cover = cover, Pages = [updated, .. original.Pages.Skip(1)] };
+        }
+        var affected = false;
+        foreach (var page in original.Pages)
+        {
+            if (r.Change is "page" or "photos" && page.Id != r.Page || r.Change == "chapter" && page.Chapter != r.Chapter)
+            {
+                pages.Add(page);
+                continue;
+            }
+            affected = true;
+            if (r.Change == "theme") pages.Add(page with
+            {
+                Background = colors.Background,
+                Elements = page.Elements.Select(e => e.Kind == "text" ? e with { Font = colors.Font, Color = colors.Text } : e).ToArray()
+            });
+            else if (r.Change == "photos")
+            {
+                var pool = selected.SelectMany(m => m.Photos).Select(p => p.AssetId).Distinct().ToArray();
+                var index = 0;
+                pages.Add(page with
+                {
+                    Elements = page.Elements.Select(e => e.Kind == "photo" ?
+                    e with { Media = pool[index++ % pool.Length], SourceField = null } : e).ToArray()
+                });
+                Require(index != 0, "media.unavailable", 409);
+            }
+            else
+            {
+                // Reflow existing elements and keep every identity, link and piece of authored content.
+                var movable = page.Elements.Where(e => e.Kind is "photo" or "text" or "date").ToArray();
+                var cols = style == "compact" && movable.Length > 1 ? 2 : 1;
+                var rows = Math.Max(1, (movable.Length + cols - 1) / cols);
+                var w = page.Width * .9 / cols;
+                var h = page.Height * .9 / rows;
+                var index = 0;
+                pages.Add(page with
+                {
+                    Elements = page.Elements.Select(e =>
+                {
+                    if (!movable.Contains(e)) return e;
+                    var i = index++;
+                    return e with { X = page.Width * .05 + i % cols * w, Y = page.Height * .05 + i / cols * h, Width = w * .95, Height = h * .95 };
+                }).ToArray()
+                });
+            }
+        }
+        Require(affected, "missing", 404);
+        return original with { Pages = pages.ToArray(), Theme = r.Change == "theme" ? r.Theme?.ToString() : original.Theme };
+    }
+}

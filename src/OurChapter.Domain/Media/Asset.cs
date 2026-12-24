@@ -19,6 +19,25 @@ public sealed class Asset : Versioned
     public double? Seconds { get; private set; }
     public DateTimeOffset? Captured { get; private set; }
     public string? Digest { get; private set; }
+    public Guid? PreviewKey { get; private set; }
+    public void ReplacePreviews(int version, Guid key)
+    {
+        Rule.Require(State == "ready" && Kind == "photo" && Deleted == null && key != Guid.Empty);
+        Advance(version);
+        PreviewKey = key;
+    }
+    public long? ImageHash { get; private set; }
+    public int? HashVersion { get; private set; }
+    public string? Metadata { get; private set; }
+    public DateOnly? FilenameDate { get; private set; }
+    public void Suggest(DateOnly? date) => FilenameDate = date;
+    public void Describe(MediaDetails details, long? hash)
+    {
+        Rule.Require(details.Latitude is null or >= -90 and <= 90 && details.Longitude is null or >= -180 and <= 180);
+        ImageHash = hash;
+        HashVersion = hash.HasValue ? 1 : null;
+        Metadata = System.Text.Json.JsonSerializer.Serialize(details);
+    }
     public Guid? DuplicateOf { get; private set; }
     public DateTimeOffset? LastActivity { get; private set; }
     public Guid? CapsuleId { get; private set; }
@@ -73,6 +92,20 @@ public sealed class Asset : Versioned
         Rule.Require(user == UserId && Scope == "capsule" && CapsuleId == null && State == "ready" && Deleted == null, "media.scope", 403);
         CapsuleId = capsule; Version++;
     }
+    public void Withdraw(Guid user, int version, DateTimeOffset now)
+    {
+        Rule.Require(UserId == user && Scope == "shared" && CapsuleId == null, "media.scope", 403);
+        Delete(version, now);
+        State = "withdrawn";
+        PreviewKey = null;
+        Digest = Metadata = null;
+        Captured = LastActivity = null;
+        Seconds = null;
+        ImageHash = HashVersion = null;
+        FilenameDate = null;
+        Width = Height = 0;
+        Size = Received = 0;
+    }
     public void Delete(int version, DateTimeOffset now)
     {
         Rule.Require(State == "ready" && Deleted == null);
@@ -80,10 +113,14 @@ public sealed class Asset : Versioned
     }
     public void Restore(int version, DateTimeOffset now)
     {
-        Rule.Require(Deleted > now.AddDays(-30));
+        Rule.Require(State == "ready" && Deleted > now.AddDays(-30));
         Advance(version); Deleted = null;
     }
 }
+public sealed record MediaDetails(DateTimeOffset Extracted, DateTime? LocalCapture = null, string? Offset = null,
+    int? Orientation = null, double? Latitude = null, double? Longitude = null, string? VideoCodec = null,
+    string? AudioCodec = null, int? SampleRate = null, int? Channels = null, long? BitRate = null, double? FrameRate = null, int Version = 1);
+
 public sealed class Chunk
 {
     public Guid AssetId { get; init; }

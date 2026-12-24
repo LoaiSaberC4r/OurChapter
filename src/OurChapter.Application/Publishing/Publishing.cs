@@ -4,7 +4,15 @@ namespace OurChapter.Application.Publishing;
 
 public sealed record OutputRequest(Guid Operation, string Kind, Guid? Target = null, PrintSettings? Print = null, int? Revision = null);
 public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null, bool PageNumbers = false);
-public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning);
+public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning, MediaRights Rights);
+public sealed record MediaRights(string Code, string Message, bool CopiesRecallable,
+    bool ExternalVideoRequiresVisiblePlayer, bool ExternalAudioExtractionAllowed)
+{
+    public static MediaRights For(string language) => new("media.rights", language == "ar"
+        ? "تحتفظ بحقوقك في المحتوى الذي ترفعه. استخدم فقط الوسائط التي يحق لك استخدامها والتزم بشروط مزوّد الفيديو. لا يمكن سحب النسخ التي سبق تنزيلها أو طباعتها."
+        : "You retain your rights to uploaded content. Use only media you have permission to use and follow the video provider’s terms. Previously downloaded or printed copies cannot be recalled.",
+        CopiesRecallable: false, ExternalVideoRequiresVisiblePlayer: true, ExternalAudioExtractionAllowed: false);
+}
 public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6, string? Color = null, string? Destination = null);
 public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null);
 public interface IQrEncoder { Stream Encode(Guid id, int scale, string? color); }
@@ -17,7 +25,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         if (space == null) return false;
         return kind switch
         {
-            "world" => target == null,
+            "world" or "activity" => target == null,
             "external" => target == Guid.Empty,
             "gallery" => target == space,
             "category" => await db.Categories.AnyAsync(x => x.Id == target && x.SpaceId == space && x.Deleted == null, ct),
@@ -27,9 +35,22 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             _ => false
         };
     }
-    public Task<Receipt> Queue(OutputRequest data, CancellationToken ct) => atomic.Run(async () =>
+    // Resolve references in a single statement, including destinations that
+    // became unavailable after a book revision was saved.
+    public static IQueryable<QrReference> EligibleCodes(IStore db, Guid space, Guid[] codes) =>
+        db.Qr.Where(q => q.SpaceId == space && codes.Contains(q.Id) && !q.Revoked && (
+            q.Kind == "external" && q.Target == Guid.Empty ||
+            q.Kind == "gallery" && q.Target == space ||
+            q.Kind == "category" && db.Categories.Any(c => c.SpaceId == space && c.Id == q.Target && c.Deleted == null) ||
+            q.Kind == "memory" && db.Memories.Any(m => m.SpaceId == space && m.Id == q.Target && m.Deleted == null) ||
+            q.Kind == "book" && db.Books.Any(b => b.SpaceId == space && b.Id == q.Target && b.Deleted == null) ||
+            q.Kind == "media" && db.Assets.Any(a => a.SpaceId == space && a.Id == q.Target &&
+                a.Scope == "shared" && a.State == "ready" && a.Deleted == null)));
+
+    public Task<Receipt> Queue(OutputRequest data, CancellationToken ct) => atomic.Run(() => QueueCore(data, ct), ct);
+    internal async Task<Receipt> QueueCore(OutputRequest data, CancellationToken ct)
     {
-        Require(data.Kind is "personal" or "world" or "memory" or "category" or "pdf");
+        Require(data.Kind is "personal" or "world" or "activity" or "memory" or "category" or "pdf");
         var scope = data.Kind == "personal" ? (Guid?)null : actor.Space;
         Require(await Available(db, scope, data.Kind, data.Target, ct), "missing", 404);
         var existing = await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Operation == data.Operation, ct);
@@ -58,9 +79,9 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         }
         var item = Publication.Queue(actor.User, actor.Session, scope, data.Operation, data.Kind, data.Target, revision, JsonSerializer.Serialize(print), time.GetUtcNow());
         db.Publications.Add(item);
-        db.Jobs.Add(new Job { UserId = actor.User, SpaceId = scope, Kind = "export", Target = item.Id, Due = time.GetUtcNow() });
+        db.Jobs.Add(new Job { UserId = actor.User, SpaceId = scope, Kind = "export", SessionId = actor.Session, OperationId = data.Operation, Target = item.Id, Due = time.GetUtcNow() });
         return new Receipt(item.Id);
-    }, ct);
+    }
     private async Task<Publication> Get(Guid id, CancellationToken ct)
     {
         var item = Found(await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Id == id && (x.SpaceId == null || x.SpaceId == actor.Tenant), ct));
@@ -72,7 +93,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         var item = await Get(id, ct);
         var state = item.Until <= time.GetUtcNow() ? "expired" : item.State;
         if (state == "queued" && await db.Jobs.AnyAsync(x => x.Kind == "export" && x.Target == id && x.Failed, ct)) state = "failed";
-        return new(item.Id, item.Kind, state, item.Until, item.Warning);
+        return new(item.Id, item.Kind, state, item.Until, item.Warning, MediaRights.For(actor.Language));
     }
     public async Task Revoke(Guid id, CancellationToken ct)
     {
@@ -97,16 +118,15 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
     }, ct);
     private async Task<QrReference> Resolve(Guid id, CancellationToken ct)
     {
-        var item = Found(await db.Qr.SingleOrDefaultAsync(x => x.SpaceId == actor.Space && x.Id == id && !x.Revoked, ct));
-        Require(await Available(db, actor.Space, item.Kind, item.Target, ct), "missing", 404);
-        return item;
+        return Found(await EligibleCodes(db, actor.Space, [id]).SingleOrDefaultAsync(ct));
     }
     public async Task<TargetInfo> Target(Guid id, CancellationToken ct)
     {
         var item = await Resolve(id, ct);
         return new(item.Target, item.Kind, item.Destination);
     }
-    public async Task<Download> Code(Guid id, CancellationToken ct) {
+    public async Task<Download> Code(Guid id, CancellationToken ct)
+    {
         var item = await Resolve(id, ct);
         return new(qr.Encode(id, item.Scale, item.Color), "image/png");
     }

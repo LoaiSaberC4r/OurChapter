@@ -27,8 +27,24 @@ public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbCon
         PrepareSqliteRowVersions();
         if (Database.IsSqlServer())
         {
+            foreach (var entry in ChangeTracker.Entries<Job>().Where(e => e.State == EntityState.Added))
+                entry.Entity.Created ??= (clock ?? TimeProvider.System).GetUtcNow();
             if (actor?.Tenant is Guid space && actor.Session != Guid.Empty)
             {
+                foreach (var entry in ChangeTracker.Entries<Interaction>().Where(x => x.State is EntityState.Added or EntityState.Deleted).ToList())
+                {
+                    var i = entry.Entity;
+                    var prefix = i.Kind == "favorite" ? "person" : "shared";
+                    Audits.Add(new Audit
+                    {
+                        SpaceId = space,
+                        UserId = actor.User,
+                        Target = i.Target,
+                        ResourceType = i.Resource,
+                        At = (clock ?? TimeProvider.System).GetUtcNow(),
+                        Action = $"{prefix}.{space:N}.{i.Resource}.{i.Kind}"
+                    });
+                }
                 var changes = ChangeTracker.Entries().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted &&
                     (e.Entity is Memory or Book or Category or Space or Deletion ||
                     e.Entity is Asset asset && asset.SpaceId == space && asset.Scope == "shared")).ToList();
@@ -39,8 +55,18 @@ public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbCon
                     var action = change.State == EntityState.Added ? "created" : "updated";
                     if (target is Recoverable && change.Property(nameof(Recoverable.Deleted)).IsModified)
                         action = ((Recoverable)target).Deleted.HasValue ? "deleted" : "restored";
-                    Audits.Add(new Audit { UserId = actor.User, Target = target.Id, At = (clock ?? TimeProvider.System).GetUtcNow(),
-                        Action = $"shared.{space:N}.{kind}.{action}" });
+                    Audits.Add(new Audit
+                    {
+                        UserId = actor.User,
+                        Target = target.Id,
+                        At = (clock ?? TimeProvider.System).GetUtcNow(),
+                        SpaceId = space,
+                        ResourceType = kind,
+                        ResourceVersion = (target as Versioned)?.Version,
+                        Correlation = System.Diagnostics.Activity.Current?.TraceId.ToString(),
+                        Fields = string.Join(",", change.Properties.Where(p => p.IsModified).Select(p => p.Metadata.Name).Order()),
+                        Action = $"shared.{space:N}.{kind}.{action}"
+                    });
                 }
             }
             foreach (var notice in ChangeTracker.Entries<Notice>().Where(e => e.State == EntityState.Added).Select(e => e.Entity).ToList())
@@ -58,6 +84,8 @@ public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbCon
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(OurChapterDbContext).Assembly);
         var jobs = modelBuilder.Entity<Job>();
         jobs.ToTable("Jobs", "system");
+        jobs.Property(x => x.Failure).HasMaxLength(64);
+        jobs.HasIndex(x => new { x.Kind, x.Lease, x.Due });
         jobs.Property(x => x.Stamp).IsRowVersion();
         jobs.Property(x => x.Kind).HasMaxLength(64);
         jobs.HasIndex(x => new { x.Kind, x.Target }).IsUnique();

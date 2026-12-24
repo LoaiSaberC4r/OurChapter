@@ -1,7 +1,7 @@
 using OurChapter.Application.Governance;
 namespace OurChapter.Infrastructure.Governance;
 
-internal sealed class Administration(OurChapterDbContext db, Actor actor, TimeProvider time, Media.StorageMaintenance storage) : IAdministration
+internal sealed class Administration(OurChapterDbContext db, Actor actor, TimeProvider time, Media.StorageMaintenance storage, Media.Processor scanner) : IAdministration
 {
     public Task<List<CoupleInfo>> Couples(int offset, CancellationToken ct) => db.Spaces.AsNoTracking().OrderBy(s => s.Id)
         .Skip(Math.Max(offset, 0)).Take(50).Select(s => new CoupleInfo(s.Id, s.Active, s.Restricted,
@@ -34,7 +34,9 @@ internal sealed class Administration(OurChapterDbContext db, Actor actor, TimePr
         .Select(x => new AccountInfo(x.Id, x.Email, x.EmailConfirmed, x.Suspended)).ToListAsync(ct);
     public async Task<PlatformStats> Stats(CancellationToken ct) => new(await db.Users.CountAsync(ct), await db.Spaces.CountAsync(ct),
         await db.Memories.IgnoreQueryFilters(["ActorVisibility"]).CountAsync(x => x.Deleted == null, ct), await db.Books.IgnoreQueryFilters(["ActorVisibility"]).CountAsync(x => x.Deleted == null, ct),
-        await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).SumAsync(x => x.Size, ct), await db.Jobs.CountAsync(x => x.Failed, ct));
+        await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).SumAsync(x => x.Size, ct), await db.Jobs.CountAsync(x => x.Failed, ct),
+        await db.Jobs.CountAsync(ct), await db.Jobs.CountAsync(j => !j.Failed && !j.Done && j.Lease == null, ct),
+        await db.Jobs.CountAsync(j => j.Lease != null && j.Due > time.GetUtcNow(), ct));
     public async Task Suspend(Guid id, bool value, CancellationToken ct)
     {
         Require(actor.User != id, "denied", 403);
@@ -50,7 +52,15 @@ internal sealed class Administration(OurChapterDbContext db, Actor actor, TimePr
     public async Task<Receipt> Publish(Guid? id, CatalogInput data, CancellationToken ct)
     {
         Require((data.Definition?.Length ?? 0) <= 65536 && data.English?.Length <= 120 && data.Arabic?.Length <= 120);
-        if (data.Published) Application.Books.Layouts.ValidateCatalog(data.Kind, data.Definition);
+        if (data.Published)
+        {
+            Application.Books.Layouts.ValidateCatalog(data.Kind, data.Definition);
+            if (data.Kind == "category" && CategoryStyle.Parse(data.Definition).Artwork is string artwork)
+            {
+                Require(data.RightsConfirmed, "catalog.rights");
+                await Media.CatalogArtwork.Verify(artwork, scanner, ct);
+            }
+        }
         CatalogItem row;
         if (id == null)
         {
@@ -73,7 +83,42 @@ internal sealed class Administration(OurChapterDbContext db, Actor actor, TimePr
     public async Task Retry(Guid id, CancellationToken ct)
     {
         var job = Found(await db.Jobs.SingleOrDefaultAsync(x => x.Id == id && x.Failed, ct));
-        job.Failed = false; job.Attempts = 0; job.Due = time.GetUtcNow();
+        if (job.Kind is "backup" or "restore-check" or "retire-backup")
+        {
+            Require(await db.UserClaims.AnyAsync(c => c.UserId == actor.User && c.ClaimType == "permission" && c.ClaimValue == "backup.manage", ct), "denied", 403);
+        }
+        if (job.Kind == "export")
+            Require(await db.Publications.AnyAsync(p => p.Id == job.Target && p.UserId == job.UserId && p.State == "queued" &&
+                p.Until > time.GetUtcNow(), ct), "missing", 404);
+        if (job.Kind == "media")
+            Require(await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).AnyAsync(a => a.Id == job.Target && a.UserId == job.UserId &&
+                a.SpaceId == job.SpaceId && a.State == "processing" && a.Deleted == null, ct), "missing", 404);
+        // Privacy cleanup is triggered by a committed withdrawal or approved deletion.
+        // Requiring an active user or an unrestricted tenant would permanently strand it.
+        var cleanup = job.Kind is "erase-account" or "erase-space" or "dispose-object" or "retire-previews" or "erase";
+        if (cleanup)
+        {
+            Require(job.Started != null && await db.UserClaims.AnyAsync(c => c.UserId == actor.User &&
+                c.ClaimType == "permission" && c.ClaimValue == "jobs.retry", ct), "denied", 403);
+            if (job.Kind == "erase-account")
+                Require(await db.Users.AnyAsync(u => u.Id == job.UserId && u.Id == job.Target && u.ErasureRequested, ct), "missing", 404);
+            if (job.Kind == "erase-space")
+                Require(await db.Spaces.AnyAsync(s => s.Id == job.SpaceId && s.Restricted, ct) &&
+                    await db.Approvals.CountAsync(p => p.RequestId == job.Target && db.Members.Any(m =>
+                        m.SpaceId == job.SpaceId && m.UserId == p.UserId), ct) == 2, "deletion.approval", 403);
+            // The worker independently checks the original instruction and all object references.
+        }
+        else if (job.Kind == "search-rebuild")
+            Require(await db.UserClaims.AnyAsync(c => c.UserId == actor.User && c.ClaimType == "permission" && c.ClaimValue == "search.manage", ct), "denied", 403);
+        else if (job.SpaceId.HasValue && job.SpaceId != Guid.Empty)
+            Require(await db.Members.AnyAsync(m => m.SpaceId == job.SpaceId && m.UserId == job.UserId &&
+                db.Spaces.Any(s => s.Id == m.SpaceId && !s.Restricted), ct), "denied", 403);
+        Require(job.Retired == null && (job.Kind != "restore-check" || await db.Jobs.AnyAsync(j =>
+            j.Kind == "backup" && j.Target == job.OperationId && j.Retired == null, ct)), "backup.retired", 409);
+        Require(cleanup || job.UserId == Guid.Empty && job.Kind is "backup" or "retire-backup" || await db.Users.AnyAsync(u => u.Id == job.UserId && !u.Suspended && !u.ErasureRequested, ct), "denied", 403);
+        if (job.SessionId.HasValue)
+            Require(await db.Sessions.AnyAsync(s => s.Id == job.SessionId && s.UserId == job.UserId && !s.Revoked && s.Until > time.GetUtcNow(), ct), "denied", 403);
+        job.Retry(time.GetUtcNow());
         Log("retry", id);
         await db.SaveChangesAsync(ct);
     }

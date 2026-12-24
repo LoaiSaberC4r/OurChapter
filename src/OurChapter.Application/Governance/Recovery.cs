@@ -5,13 +5,15 @@ namespace OurChapter.Application.Governance;
 public sealed record RemovalInput(string Kind, Guid Target, int Version, Guid? Replacement = null);
 public sealed record DeletedItem(Guid Id, Guid Target, string Kind, string State, DateTimeOffset Due, int Version);
 public sealed record Dependencies(bool CouplePhoto, Guid[] Memories, Guid[] Categories, Guid[] Books);
-public sealed record PrivacyInput(string Kind, Guid Target);
+public sealed record PrivacyInput(string Kind, Guid Target, int? WithdrawUploadVersion = null);
+public sealed record PrivacyResult(Guid Id, DateTimeOffset At, string State);
 public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvider time) : ISlice
 {
     public Task<List<DeletedItem>> Deleted(int offset, CancellationToken ct) => db.Deletions.Where(x => x.SpaceId == actor.Space && !x.Closed)
         .OrderBy(x => x.Due).Skip(Math.Max(offset, 0)).Take(50).Select(x => new DeletedItem(x.Id, x.Target, x.Kind, x.State, x.Due, x.Version)).ToListAsync(ct);
 
-    public Task<Receipt> Delete(RemovalInput data, CancellationToken ct) => atomic.Run(async () =>
+    public Task<Receipt> Delete(RemovalInput data, CancellationToken ct) => atomic.Run(() => DeleteCore(data, ct), ct);
+    internal async Task<Receipt> DeleteCore(RemovalInput data, CancellationToken ct)
     {
         var now = time.GetUtcNow();
         switch (data.Kind)
@@ -55,7 +57,7 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
         db.Jobs.Add(new Job { Target = request.Id, Kind = "purge", UserId = actor.User, SpaceId = actor.Space, Due = request.Due });
         await Revoke(ct);
         return new Receipt(request.Id);
-    }, ct);
+    }
     public static async Task Independent(IStore db, Guid space, Guid id, CancellationToken ct)
     {
         Require(!await db.Spaces.AnyAsync(x => x.Id == space && x.PhotoId == id, ct) &&
@@ -79,7 +81,8 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
     {
         foreach (var item in await db.Publications.Where(x => x.SpaceId == actor.Space && x.State != "revoked").ToListAsync(ct)) item.Revoke();
     }
-    public Task<Receipt> Decide(Guid id, string action, int version, CancellationToken ct) => atomic.Run(async () =>
+    public Task<Receipt> Decide(Guid id, string action, int version, CancellationToken ct) => atomic.Run(() => DecideCore(id, action, version, ct), ct);
+    internal async Task<Receipt> DecideCore(Guid id, string action, int version, CancellationToken ct)
     {
         var row = Found(await db.Deletions.SingleOrDefaultAsync(x => x.SpaceId == actor.Space && x.Id == id && !x.Closed, ct));
         var now = time.GetUtcNow();
@@ -114,6 +117,14 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
                 if (row.Kind == "space")
                 {
                     row.CloseSpaceRequest(true);
+                    db.Jobs.Add(new Job
+                    {
+                        Kind = "erase-space",
+                        Target = row.Id,
+                        SpaceId = row.SpaceId,
+                        UserId = actor.User,
+                        Due = now.AddDays(30)
+                    });
                     (await db.Spaces.SingleAsync(s => s.Id == actor.Space, ct)).Restrict();
                     await Revoke(ct);
                     break;
@@ -128,12 +139,44 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
             default: throw new Rule("invalid");
         }
         return new Receipt(row.Id, row.Version);
-    }, ct);
+    }
+
+    public async Task<PrivacyResult> Privacy(Guid id, CancellationToken ct)
+    {
+        // Only a claimant's disposition survives loss of tenant access. Never return a target or payload.
+        var claim = Found(await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id && c.UserId == actor.User, ct));
+        var work = await db.Jobs.Where(j => j.OperationId == id && j.Kind == "dispose-object" && j.UserId == actor.User)
+            .Select(j => new { j.Done, j.Failed }).ToListAsync(ct);
+        var state = work.Count == 0 ? "restricted" : work.Any(j => j.Failed) ? "cleanup-failed" :
+            work.All(j => j.Done) ? "withdrawn" : "withdrawing";
+        return new(id, claim.At, state);
+    }
 
     public Task<Receipt> Restrict(PrivacyInput input, CancellationToken ct) => atomic.Run(async () =>
     {
         Require(input.Kind is "memory" or "media" or "book" && await Publishing.Publishing.Available(db, actor.Space, input.Kind, input.Target, ct), "missing", 404);
         var item = new PrivacyCase { UserId = actor.User, SpaceId = actor.Space, Kind = input.Kind, Target = input.Target, At = time.GetUtcNow() };
+        if (input.WithdrawUploadVersion is int version)
+        {
+            Require(input.Kind == "media");
+            var asset = Found(await db.Assets.SingleOrDefaultAsync(a => a.Id == input.Target && a.SpaceId == actor.Space &&
+                a.UserId == actor.User && a.Scope == "shared", ct));
+            var parts = await db.Chunks.Where(c => c.AssetId == asset.Id).ToListAsync(ct);
+            var objects = parts.Select(c => c.Key).Append(asset.Id).ToHashSet();
+            if (asset.PreviewKey is Guid key) objects.Add(key);
+            asset.Withdraw(actor.User, version, item.At);
+            db.Chunks.RemoveRange(parts);
+            foreach (var id in objects)
+                db.Jobs.Add(new Job
+                {
+                    UserId = actor.User,
+                    SpaceId = actor.Space,
+                    OperationId = item.Id,
+                    Kind = "dispose-object",
+                    Target = id,
+                    Due = item.At
+                });
+        }
         db.Cases.Add(item);
         var space = await db.Spaces.SingleAsync(x => x.Id == actor.Space, ct);
         space.Restrict();

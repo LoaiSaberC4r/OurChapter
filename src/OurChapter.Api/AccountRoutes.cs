@@ -27,6 +27,7 @@ public static class AccountRoutes
         account.MapPut("/", (Preferences r, IAccounts a, CancellationToken ct) => a.Update(r, ct));
         account.MapGet("/sessions", (IAccounts a, CancellationToken ct) => a.Devices(ct));
         account.MapDelete("/sessions/{id:guid}", (Guid id, IAccounts a, CancellationToken ct) => a.Revoke(id, ct));
+        account.MapPost("/recover-factor", (Credentials r, IAccounts a, CancellationToken ct) => a.Security("recover-factor", r, ct));
         account.MapGet("/history", (IAccounts a, CancellationToken ct) => a.History(ct));
         foreach (var action in new[] { "password", "setup", "enable", "disable", "codes", "delete" })
             account.MapPost("/" + action, (Credentials r, IAccounts a, CancellationToken ct) => a.Security(action, r, ct));

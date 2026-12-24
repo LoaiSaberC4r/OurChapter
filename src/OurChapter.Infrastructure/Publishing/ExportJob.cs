@@ -70,12 +70,19 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             await using var entry = await zip.CreateEntry(name + ".json").OpenAsync(ct);
             await JsonSerializer.SerializeAsync(entry, data, cancellationToken: ct);
         }
+        if (item.Kind == "activity")
+        {
+            await Write("activities", Governance.SharedActivity.Visible(db, actor).OrderBy(a => a.At).ThenBy(a => a.Id)
+                .Select(a => new { a.Id, a.Target, a.UserId, a.ResourceType, Code = a.Action.Substring(40), a.ResourceVersion, a.Fields, a.At }).AsAsyncEnumerable());
+            await Write("manifest", new { schema = 1, item.Kind, created = clock.GetUtcNow() });
+            return;
+        }
         var ids = new HashSet<Guid>();
         var personal = item.Kind == "personal";
         if (personal)
         {
             await Write("profile", await db.Users.Where(x => x.Id == actor.User).Select(x => new { x.Id, x.Email, x.DisplayName, x.Zone, x.Language, x.NotifyEmail }).SingleAsync(ct));
-            await Write("security", db.Audits.Where(x => x.UserId == actor.User).Select(x => new { x.Action, x.At }).AsAsyncEnumerable());
+            await Write("security", db.Audits.Where(x => x.UserId == actor.User && x.SpaceId == null && !x.Action.StartsWith("admin.")).Select(x => new { x.Action, x.At }).AsAsyncEnumerable());
         }
         else
         {
@@ -98,7 +105,10 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
                     x.Tags,
                     x.Links,
                     x.Extras,
-                    x.Creator, x.Created, x.LastEditor, x.Updated,
+                    x.Creator,
+                    x.Created,
+                    x.LastEditor,
+                    x.Updated,
                     Photos = x.Photos.OrderBy(p => p.Position).Select(p => p.AssetId),
                     Categories = x.Categories.Select(c => c.CategoryId)
                 });
@@ -110,15 +120,41 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             await Write("categories", categories.Select(x => new { x.Id, x.Name, x.Arabic, x.Position, x.Image, x.Icon, x.Description, x.Color, x.Hidden }).AsAsyncEnumerable());
             if (item.Kind == "world")
             {
-                await Write("space", await db.Spaces.Where(s => s.Id == actor.Space).Select(s => new { s.Id, s.Name, s.PhotoId, s.Story,
-                    s.Since, s.Engagement, s.Wedding, s.SpecialDate, s.Theme, s.Color }).SingleAsync(ct));
+                await Write("space", await db.Spaces.Where(s => s.Id == actor.Space).Select(s => new
+                {
+                    s.Id,
+                    s.Name,
+                    s.PhotoId,
+                    s.Story,
+                    s.Since,
+                    s.Engagement,
+                    s.Wedding,
+                    s.SpecialDate,
+                    s.Theme,
+                    s.Color
+                }).SingleAsync(ct));
                 var books = db.Books.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Deleted == null).OrderBy(x => x.Id);
                 for (var offset = 0; ; offset += 8)
                 {
                     var batch = await books.Skip(offset).Take(8).ToListAsync(ct);
                     if (batch.Count == 0) break;
                     foreach (var book in batch)
+                    {
                         await Write("books/" + book.Id, await Application.Books.Studio.AvailableDesign(db, actor.Space, Design.Parse(book.Snapshot), ct));
+                        var after = 0;
+                        while (true)
+                        {
+                            var revisions = await db.Revisions.AsNoTracking().Where(r => r.SpaceId == actor.Space &&
+                                r.BookId == book.Id && r.Number > after).OrderBy(r => r.Number).Take(4).ToListAsync(ct);
+                            if (revisions.Count == 0) break;
+                            foreach (var revision in revisions)
+                            {
+                                var design = await Application.Books.Studio.AvailableDesign(db, actor.Space, Design.Parse(revision.Snapshot), ct);
+                                await Write($"revisions/{book.Id}/{revision.Number}", new { revision.Number, revision.Action, design });
+                                after = revision.Number;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -127,13 +163,33 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             assets.Where(x => x.SpaceId == item.SpaceId && x.Scope == "shared");
         if (item.Kind is "memory" or "category") assets = assets.Where(x => ids.Contains(x.Id));
         var manifest = new List<object>();
-        await foreach (var asset in assets.AsAsyncEnumerable().WithCancellation(ct))
+        // Check the originating session during long transfers without nesting readers on the EF connection.
+        var assetQuery = assets.OrderBy(a => a.Id);
+        for (var offset = 0; ; offset += 64)
         {
-            var path = "originals/" + asset.Id;
-            await using var src = Files.Read(asset.Id, "original");
-            await using var dst = await zip.CreateEntry(path, CompressionLevel.NoCompression).OpenAsync(ct);
-            await src.CopyToAsync(dst, ct);
-            manifest.Add(new { asset.Id, path, asset.Mime, asset.Size, asset.Digest, asset.Captured, asset.Seconds, asset.Voice });
+            var batch = await assetQuery.Skip(offset).Take(64).ToListAsync(ct);
+            if (batch.Count == 0) break;
+            foreach (var asset in batch)
+            {
+                Require(await Allowed(item, ct), "auth.denied", 403);
+                var path = "originals/" + asset.Id;
+                await using var src = Files.Read(asset.Id, "original");
+                await using var dst = await zip.CreateEntry(path, CompressionLevel.NoCompression).OpenAsync(ct);
+                var buffer = new byte[128 * 1024];
+                int n;
+                long transferred = 0;
+                while ((n = await src.ReadAsync(buffer, ct)) > 0)
+                {
+                    if (transferred >= 8 * 1024 * 1024)
+                    {
+                        Require(await Allowed(item, ct), "auth.denied", 403);
+                        transferred = 0;
+                    }
+                    await dst.WriteAsync(buffer.AsMemory(0, n), ct);
+                    transferred += n;
+                }
+                manifest.Add(new { asset.Id, path, asset.Mime, asset.Size, asset.Digest, asset.Captured, asset.Seconds, asset.Voice });
+            }
         }
         await Write("manifest", new { schema = 1, item.Kind, item.Target, originals = manifest, created = clock.GetUtcNow() });
     }

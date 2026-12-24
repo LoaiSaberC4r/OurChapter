@@ -19,6 +19,30 @@ public abstract class StagedJob(PrivateStorage storage) : IJobHandler
         return key;
     }
 
+    internal async Task<List<Artifact>> Prepare(OurChapterDbContext db, Job job, DateTimeOffset now, CancellationToken ct)
+    {
+        var records = new List<Artifact>();
+        foreach (var (variant, key) in pending)
+        {
+            await using var file = Files.Read(key, "tmp");
+            records.Add(new Artifact
+            {
+                JobId = job.Id,
+                Lease = job.Lease!.Value,
+                Target = job.Target,
+                Temporary = key,
+                Variant = variant,
+                Created = now,
+                Bytes = file.Length,
+                Digest = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(file, ct))
+            });
+        }
+        // Persist the intent before any rename. Published is committed with the resource and job.
+        db.Artifacts.AddRange(records);
+        await db.SaveChangesAsync(ct);
+        return records;
+    }
+
     internal void Promote(Guid target)
     {
         var promoted = new List<string>();
@@ -26,7 +50,10 @@ public abstract class StagedJob(PrivateStorage storage) : IJobHandler
         {
             foreach (var (variant, key) in pending)
             {
-                File.Move(Files.FilePath(key, "tmp"), Files.FilePath(target, variant), true);
+                var path = Files.FilePath(target, variant);
+                // A previous lease may have died after rename. The guarded completion
+                // checks the target is still unpublished before replacing those bytes.
+                File.Move(Files.FilePath(key, "tmp"), path, true);
                 promoted.Add(variant);
             }
         }

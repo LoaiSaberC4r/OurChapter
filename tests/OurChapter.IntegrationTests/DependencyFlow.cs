@@ -46,6 +46,14 @@ public sealed partial class Flows
         var qr = await Create(alice, "qr", new ReferenceRequest(asset.Id, "media", 6, "#123456"));
         var row = await Create(bob, "deleted", new RemovalInput("media", asset.Id, asset.Version));
         Assert.Equal(HttpStatusCode.NotFound, (await alice.GetAsync(Api + "qr/" + qr.Id, Ct)).StatusCode);
+        var revision = Api + "books/" + book.Id + "/revisions/1";
+        Assert.Equal("placeholder", (await alice.GetFromJsonAsync<Design>(revision, Ct))!.Pages[0].Elements[0].Kind);
+        (await alice.PostAsync(Api + $"deleted/{row.Id}/restore?version=1", null, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(asset.Id, (await bob.GetFromJsonAsync<Design>(revision, Ct))!.Pages[0].Elements[0].Media);
+        Assert.Equal(bytes, await bob.GetByteArrayAsync(media + "?original=true", Ct));
+        (await bob.GetAsync(Api + "qr/" + qr.Id, Ct)).EnsureSuccessStatusCode();
+        var restored = await alice.GetFromJsonAsync<UploadState>(Api + "media/uploads/" + asset.Id, Ct);
+        row = await Create(bob, "deleted", new RemovalInput("media", asset.Id, restored!.Version));
         var request = Api + "deleted/" + row.Id;
         (await alice.PostAsync(request + "/request?version=1", null, Ct)).EnsureSuccessStatusCode();
         (await bob.PostAsync(request + "/approve?version=2", null, Ct)).EnsureSuccessStatusCode();
@@ -60,6 +68,18 @@ public sealed partial class Flows
         Assert.NotEmpty(await bob.GetByteArrayAsync(fallback.Representative, Ct));
         var activities = (await alice.GetFromJsonAsync<AuditView[]>(Api + "activity", Ct))!;
         Assert.Contains(activities, a => a.Target == memory && a.Action == "memory.created");
+        var historyExport = await Create(alice, "activities/export?operation=" + Guid.NewGuid(), new { });
+        await ProcessJobs();
+        using (var archive = new ZipArchive(new MemoryStream(await alice.GetByteArrayAsync(Api + $"exports/{historyExport.Id}/download", Ct))))
+        {
+            Assert.Equal(2, archive.Entries.Count);
+            await using var stream = await archive.GetEntry("activities.json")!.OpenAsync(Ct);
+            using var data = await System.Text.Json.JsonDocument.ParseAsync(stream, cancellationToken: Ct);
+            var events = data.RootElement.EnumerateArray().ToArray();
+            Assert.Contains(events, entry => entry.GetProperty("Target").GetGuid() == memory);
+            Assert.All(events, entry => Assert.All(entry.EnumerateObject(), field =>
+                Assert.Contains(field.Name, new[] { "Id", "Target", "UserId", "ResourceType", "Code", "ResourceVersion", "Fields", "At" })));
+        }
         foreach (var (kind, id) in new (string, Guid?)[] { ("personal", null), ("memory", memory), ("category", category) })
         {
             var export = await Create(alice, "exports", new OutputRequest(Guid.NewGuid(), kind, id));
@@ -70,6 +90,11 @@ public sealed partial class Flows
             else Assert.NotNull(archive.GetEntry("memories/" + memory + ".json"));
             Assert.DoesNotContain(archive.Entries, e => e.FullName.Contains("capsule") || e.FullName.Contains(asset.Id.ToString()));
         }
+        var inbox = Api + "notifications";
+        var notice = (await bob.GetFromJsonAsync<OurChapter.Application.Journey.NoticeView[]>(inbox, Ct))!.First();
+        (await bob.PostAsync($"{inbox}/{notice.Id}/read", null, Ct)).EnsureSuccessStatusCode();
+        (await bob.DeleteAsync($"{inbox}/{notice.Id}", Ct)).EnsureSuccessStatusCode();
+        Assert.DoesNotContain((await bob.GetFromJsonAsync<OurChapter.Application.Journey.NoticeView[]>(inbox, Ct))!, n => n.Id == notice.Id);
         (await bob.PostAsync(Api + "notifications/read-all", null, Ct)).EnsureSuccessStatusCode();
         Assert.Equal(0, await bob.GetFromJsonAsync<int>(Api + "notifications/unread", Ct));
     }

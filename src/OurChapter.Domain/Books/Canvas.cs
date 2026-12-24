@@ -6,7 +6,7 @@ public sealed record Element(Guid Id, string Kind, double X, double Y, double Wi
     double Rotation = 0, string? Text = null, Guid? Media = null, string? Color = null, string? Font = null, double FontSize = 18,
     string Alignment = "start", string? Link = null, string? Animation = null, string? Icon = null, bool Loop = false, bool Autoplay = false,
     string? SourceField = null, Guid? Qr = null, bool Print = true, bool Bold = false, bool Italic = false,
-    bool ContinueAcrossPages = false, string? PrintFallback = null)
+    bool ContinueAcrossPages = false, string? PrintFallback = null, double Volume = 1)
 {
     public void Validate()
     {
@@ -17,6 +17,7 @@ public sealed record Element(Guid Id, string Kind, double X, double Y, double Wi
             Rotation is >= -360 and <= 360 && FontSize is >= 4 and <= 512 && Alignment is "start" or "center" or "end", "canvas.bounds");
         Rule.Require(Kind is not ("photo" or "video" or "audio") ? Media == null : Media.HasValue);
         Rule.Require(Font is null or "sans-serif" or "serif" or "monospace" && (Text?.Length ?? 0) <= 20000 && (Icon?.Length ?? 0) <= 128);
+        Rule.Require(Volume is >= 0 and <= 1, "playback.volume");
         Rule.Require(Animation is null or "fade" or "slide" or "zoom" or "pulse");
         Rule.Require(Link == null || Uri.TryCreate(Link, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "");
         Canvas.CheckColor(Color);

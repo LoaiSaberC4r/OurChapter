@@ -7,7 +7,7 @@ public sealed class PrivateStorage(IConfiguration config) : IObjects
     public string Root => Path.GetFullPath(config["Storage:Root"] ?? throw new InvalidOperationException("Set Storage:Root"));
     public string FilePath(Guid key, string variant)
     {
-        if (variant is not ("original" or "part" or "thumb" or "sample" or "play" or "print" or "zip" or "pdf" or "tmp" or "render"))
+        if (variant is not ("original" or "small" or "preview" or "part" or "thumb" or "sample" or "play" or "print" or "zip" or "pdf" or "tmp" or "render"))
             throw new ArgumentOutOfRangeException(nameof(variant));
         return Path.Combine(Root, key.ToString("N") + "." + variant);
     }

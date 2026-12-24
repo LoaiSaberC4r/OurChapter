@@ -38,7 +38,8 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         Guid? Keep(Guid? id) => id.HasValue && ready.Contains(id.Value) ? id : null;
         return design with
         {
-            Soundtrack = Keep(design.Soundtrack), Cover = Keep(design.Cover),
+            Soundtrack = Keep(design.Soundtrack),
+            Cover = Keep(design.Cover),
             Pages = design.Pages.Select(page => page with
             {
                 Audio = Keep(page.Audio),
@@ -66,12 +67,12 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             new(Guid.NewGuid(), "text", 40, 820, 720, 140, 3, Text: rows[id].Description, SourceField: "description")
         ], SourceMemory: id)).ToArray(), rows[ids[0]].Primary);
     }
-    private async Task Validate(Design design, CancellationToken ct)
+    internal static async Task Validate(IStore db, Actor actor, Design design, CancellationToken ct)
     {
         _ = design.Snapshot();
         var codes = design.Pages.SelectMany(p => p.Elements).Select(e => e.Qr).OfType<Guid>().Distinct().ToArray();
         if (codes.Length != 0)
-            Require(await db.Qr.CountAsync(x => x.SpaceId == actor.Space && codes.Contains(x.Id) && !x.Revoked, ct) == codes.Length, "qr.invalid");
+            Require(await Publishing.Publishing.EligibleCodes(db, actor.Space, codes).CountAsync(ct) == codes.Length, "qr.invalid");
         var elements = design.Pages.SelectMany(p => p.Elements).Where(e => e.Media != null);
         foreach (var kind in new[] { "photo", "video", "audio" })
         {
@@ -99,7 +100,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             if (row.Action is "draft" or "save")
             {
                 var design = Design.Parse(row.Snapshot);
-                await Validate(design, ct);
+                await Validate(db, actor, design, ct);
                 if (preview.HasValue)
                     await LayoutPreview.RequireReady(db, actor, row.BookId, preview.Value, design, clock.GetUtcNow(), ct);
             }

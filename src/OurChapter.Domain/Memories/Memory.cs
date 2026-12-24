@@ -44,6 +44,13 @@ public sealed class Memory : Recoverable
         if (created) { Creator = actor; Created = now; }
         Updated = now; LastEditor = actor;
     }
+    public void ChangeTags(string[] values, Guid user, DateTimeOffset now)
+    {
+        Rule.Require(values.Length <= 100 && values.All(t => t.Length is > 0 and <= 100));
+        Tags = values.DistinctBy(SearchText.Key).ToArray();
+        Record(user, now);
+        Version++;
+    }
     public void Detach(Guid category, Guid? replacement, Guid user, DateTimeOffset now)
     {
         if (categories.All(c => c.CategoryId != category)) return;
@@ -80,7 +87,7 @@ public sealed class Memory : Recoverable
     {
         Primary = data.Validate();
         Date = data.Date; Title = data.Title.Trim(); Description = data.Description; Location = data.Location;
-        Tags = data.Tags ?? []; Links = data.Links ?? []; Extras = data.Extras ?? [];
+        Tags = (data.Tags ?? []).Select(SearchText.Clean).DistinctBy(SearchText.Key).ToArray(); Links = data.Links ?? []; Extras = data.Extras ?? [];
         categories.RemoveAll(x => !data.Categories.Contains(x.CategoryId));
         photos.RemoveAll(x => !data.Photos.Contains(x.AssetId));
         foreach (var id in data.Categories.Except(categories.Select(x => x.CategoryId)).ToArray()) categories.Add(new(SpaceId, Id, id));

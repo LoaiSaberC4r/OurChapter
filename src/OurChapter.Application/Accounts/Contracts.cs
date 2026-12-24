@@ -9,7 +9,9 @@ public sealed record Credentials(string Password, string? NewPassword = null, st
 public sealed record Preferences(string DisplayName, string Language, string Zone, bool NotifyEmail, string[]? Muted = null);
 public sealed record AuthPair(string AccessToken, string RefreshToken, Guid SessionId, DateTimeOffset Expires);
 public sealed record Profile(Guid Id, string Email, string DisplayName, string Language, string Zone, bool NotifyEmail, bool TwoFactor, Guid? SpaceId, string[]? Muted = null);
-public sealed record DeviceInfo(Guid Id, string Device, DateTimeOffset Created, DateTimeOffset Until, bool Current);
+public sealed record DeviceInfo(Guid Id, string Device, DateTimeOffset Created, DateTimeOffset Until, bool Current, DateTimeOffset? LastActive = null);
+public sealed record SecuritySummary(Guid CurrentSession, bool Verified, bool TwoFactor, int RecoveryCodes,
+    bool Restricted, List<DeviceInfo> Sessions, List<SecurityEvent> Events, string[] Signals);
 public sealed record SecurityEvent(string Action, DateTimeOffset At);
 
 public sealed class RegistrationValidator : AbstractValidator<Register>
@@ -28,6 +30,8 @@ public interface IAccounts
     Task<AuthPair> Rotate(Rotate command, CancellationToken ct);
     Task Send(string purpose, string email, CancellationToken ct);
     Task Verify(string purpose, Proof proof, CancellationToken ct);
+    Task<SecuritySummary> Summary(CancellationToken ct);
+    Task RevokeSessions(bool includeCurrent, CancellationToken ct);
     Task Revoke(Guid? session, CancellationToken ct);
     Task<Profile> Profile(CancellationToken ct);
     Task Update(Preferences data, CancellationToken ct);

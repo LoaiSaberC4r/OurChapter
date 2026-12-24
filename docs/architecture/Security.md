@@ -2,7 +2,7 @@
 
 ## Access
 
-Use HTTPS. Authentication is bearer-only. JWT issuer, audience, lifetime and HS256 signing key are checked before live session and account lookup. Sessions expire absolutely after 24 hours or 30 remembered days by default. Access tokens last ten minutes. Identity checks passwords and TOTP or recovery codes. Password reset keeps two-factor enabled. Changing credentials and requesting account deletion revoke sessions. Session revocation is enforced on new requests. Live book updates recheck each subscriber.
+Use HTTPS. Authentication is bearer-only. JWT issuer, audience, lifetime and HS256 signing key are checked before live session and account lookup. Sessions expire absolutely after 24 hours or 30 remembered days by default. Access tokens last ten minutes. Identity checks passwords and TOTP or recovery codes. ProtectedTokens binds new authenticator secrets and code sets to their account, provider and name through Data Protection. Housekeeping protects legacy rows conditionally. A lost factor requires a session, password and unused recovery code. Password reset keeps two-factor enabled. Changing credentials and requesting account deletion revoke sessions. Session revocation is enforced on new requests. Live book updates recheck each subscriber.
 
 Opaque refresh values and six-digit codes are generated using the platform random generator. Only keyed digests are stored in challenge and refresh records. Challenge validity defaults to ten minutes, five guesses and a sixty-second resend cooldown. New outbound email bodies are protected with a per-recipient and message Data Protection purpose, cleared on delivery and excluded from logs. Use restricted key storage, protect backups, and encrypt keys at rest outside development. Configure secrets through an external secret store. Never share access tokens, OTPs or private media with support.
 
@@ -14,12 +14,12 @@ Input bounds, typed IDs, server-generated file names and SQL parameterization pr
 
 Set RecoveryHold=true outside the database on both hosts before restoring any backup. The hosts refuse startup while the hold is active. Isolate the restored objects, database and key ring. Reconcile more recent erasure and privacy holds, revoked accounts, sessions, credentials, challenges, pending email, approved deletions and export files against authoritative records. Invalidate pre-restore authentication material and stale jobs. Recheck access with independent test accounts. Lift the hold only after review. There is no independent tombstone ledger or automatic reconciliation of post-backup actions. Do not restore a historical copy directly into serving infrastructure.
 
-## Release gaps
+## Operational security boundaries
 
-- A legitimate removal request restricts shared access for both partners. Ownership verification, unfreeze, dispute handling and final erasure need approved rules. A malicious request could deny access pending review.
+- A privacy claim permanently restricts shared access for both partners. Only the uploader can explicitly withdraw a shared upload. A claim can deny access to the other partner. There is no staff override. See the [decision log](../business/Decisions.md) for the restrictive dispute policy and the [runbook](../development/Runbook.md) for isolated restore checks.
 - Web push opt-in stores protected, host-allowlisted subscription details. The VAPID sender uses an HTTPS allowlist and disabled redirects. Production delivery, provider choice and key custody still need validation.
-- A single-process IP limiter and in-memory presence registry do not coordinate replicas. Long streams recheck membership, session and file eligibility at most every 256 KiB. Bytes already delivered cannot be recalled. Distributed authority, key rotation, TOTP secret encryption at rest and independent abuse testing need review.
-- Decoder resource controls are partial. Production isolation, malformed-media testing, residue cleanup for terminal processing failures, and HEIC/codec portability tests are still required. Chrome sandbox compatibility must be checked in the actual runtime.
+- Rate limiting is local to each API process. SQL-backed presence and revision checks span API instances. Long streams recheck membership, session and file eligibility at most every 256 KiB. Bytes already delivered cannot be recalled. Validate shared key custody, key rotation, aggregate rate limits and abuse controls under the intended deployment topology.
+- The worker limits upload sizes, ffprobe execution and job duration. Decoder processes inherit the host resource and isolation policy. Keep terminal failures private for authorized retry. Verify the runtime's CPU, memory and sandbox limits, installed codecs and cleanup policy on deployment.
 - Test QA is representative. Review registration timing, credential-change reauthentication, authorization races, legal retention, secret rotation, data retention, third-party licenses and infrastructure security before release.
 
 ## Worker and transfer boundaries

@@ -12,6 +12,7 @@ with pymupdf.open(stream=(root / "print.sample").read_bytes(), filetype="pdf") a
     page = document[0]
     assert 593 <= page.rect.width <= 598 and 417 <= page.rect.height <= 423
     assert len(page.get_images()) >= 2
+    assert "Chapter ذكرى" in page.get_text(), "Mixed-script text did not survive print"
     assert any(link.get("uri") == "https://example.test/story" for link in page.get_links())
     assert page.get_fonts() and all(document.extract_font(font[0])[3] for font in page.get_fonts())
     raster = page.get_pixmap(dpi=240)

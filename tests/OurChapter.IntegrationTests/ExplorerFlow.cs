@@ -29,6 +29,12 @@ public sealed partial class Flows
         await db.SaveChangesAsync(Ct);
         var data = new CatalogInput("category", "First label", "الاسم الأول",
             JsonSerializer.Serialize(new CategoryStyle("star", "#339999", "sample")));
+        const string artwork = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        var art = new CategoryStyle("star", "#339999", "sample", artwork);
+        var forged = data with { Definition = JsonSerializer.Serialize(art with { Artwork = artwork[..^4] }), RightsConfirmed = true };
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync(Api + "admin/catalog", forged, Ct)).StatusCode);
+        if (Environment.GetEnvironmentVariable("OC_SCANNER") != null)
+            data = data with { Definition = JsonSerializer.Serialize(art), RightsConfirmed = true };
         var item = await Create(admin, "admin/catalog", data);
         await WithMemory(first);
         var path = Api + "admin/catalog/" + item.Id;
@@ -42,6 +48,7 @@ public sealed partial class Flows
         var later = await Category(second, revised.English);
         Assert.NotEqual(copy.Id, later.Id);
         Assert.Equal("star", copy.Icon);
+        if (data.RightsConfirmed) Assert.Equal(artwork, copy.Representative);
         Assert.Equal("#339999", copy.Color);
         Assert.Equal("sample", copy.Description);
         var change = new CategoryInput("Custom", null, 17, true, copy.Version, "heart", "#000000");
