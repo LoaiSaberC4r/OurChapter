@@ -72,6 +72,8 @@ public sealed partial class Flows
             var repeated = await author.PutAsJsonAsync(Api + path + "/canvas", command, Ct);
             Assert.Equal(await result.Content.ReadFromJsonAsync<Receipt>(Ct),
                 await repeated.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<Receipt>(Ct));
+            Assert.Equal(HttpStatusCode.Conflict, (await author.PutAsJsonAsync(Api + path + "/canvas",
+                command with { Design = design with { Title = "different" } }, Ct)).StatusCode);
             Assert.Equal(HttpStatusCode.Conflict, (await author.PostAsJsonAsync(Api + path + "/finalize",
                 new Transition(command.Operation, version + 1), Ct)).StatusCode);
         }
@@ -104,7 +106,10 @@ public sealed partial class Flows
     {
         using var c = FreshClient();
         var (_, _, memory) = await WithMemory(c);
-        var book = await Create(c, "books/quick", new QuickBook(Guid.NewGuid(), "race", [memory.Id]));
+        var quick = new QuickBook(Guid.NewGuid(), "race", [memory.Id]);
+        var book = await Create(c, "books/quick", quick);
+        Assert.Equal(book, await Create(c, "books/quick", quick));
+        Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsJsonAsync(Api + "books/quick", quick with { Title = "different" }, Ct)).StatusCode);
         var path = Api + "books/" + book.Id;
         var design = (await c.GetFromJsonAsync<BookView>(path, Ct))!.Design;
         var url = path + "/pages/" + design.Pages.Single().Id + "/source";

@@ -1,5 +1,11 @@
 # OurChapter implementation progress
 
+## OC-MASTER-004
+
+The [candidate report](OC-MASTER-004.md) supersedes previous verification totals. See the [requirement matrix](Requirement-Traceability.md), [release commands](Runbook.md#full-backend-verification) and [client integration guide](../api/Frontend-Integration.md). The candidate preserves the 203 business operations and adds two forward migrations. It changes journal recovery tests, rendering and catalog snapshots, search projections, tag and batch writes, archive processing, privacy revocation and verification dependencies.
+
+Windows and [hosted Ubuntu](https://github.com/LoaiSaberC4r/OurChapter/actions/runs/51590941081) each passed all 136 cases with no skips. Both platforms also passed repeated crash recovery. The verified candidate is d86d6e5. UI/UX and frontend work require owner approval. No production migration, release or change to external planning files was performed.
+
 ## OC-MASTER-003
 
 See the [implementation and verification report](OC-MASTER-003.md), [requirement traceability](Requirement-Traceability.md), [decision log](../business/Decisions.md) and [runbook](Runbook.md). This release extends the existing API and worker on the merged master baseline. D16–D27 supersede the previous open policy questions. The records below describe earlier revisions.

@@ -30,13 +30,21 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         return await AvailableDesign(db, actor.Space, Design.Parse(Found(json)), ct);
     }
     public static async Task<Design> AvailableDesign(IStore db, Guid space, Design design, CancellationToken ct)
+        => (await AvailableDesigns(db, space, [design], ct))[0];
+
+    public static async Task<Design[]> AvailableDesigns(IStore db, Guid space, Design[] designs, CancellationToken ct)
     {
-        var ids = design.MediaIds().ToArray();
-        if (ids.Length == 0) return design;
-        var ready = (await db.Assets.AsNoTracking().Where(a => a.SpaceId == space && a.Scope == "shared" &&
-            a.State == "ready" && a.Deleted == null && ids.Contains(a.Id)).Select(a => a.Id).ToListAsync(ct)).ToHashSet();
+        var ready = new HashSet<Guid>();
+        var any = false;
+        foreach (var ids in designs.SelectMany(d => d.MediaIds()).Distinct().Chunk(512))
+        {
+            any = true;
+            ready.UnionWith(await db.Assets.AsNoTracking().Where(a => a.SpaceId == space && a.Scope == "shared" &&
+                a.State == "ready" && a.Deleted == null && ids.Contains(a.Id)).Select(a => a.Id).ToListAsync(ct));
+        }
+        if (!any) return designs;
         Guid? Keep(Guid? id) => id.HasValue && ready.Contains(id.Value) ? id : null;
-        return design with
+        return designs.Select(design => design with
         {
             Soundtrack = Keep(design.Soundtrack),
             Cover = Keep(design.Cover),
@@ -44,9 +52,9 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             {
                 Audio = Keep(page.Audio),
                 Elements = page.Elements.Select(e => e.Media.HasValue && !ready.Contains(e.Media.Value)
-                    ? e with { Media = null, Kind = "placeholder", SourceField = null, Text = null, Link = null } : e).ToArray()
+                    ? e with { Media = null, Kind = "placeholder", SourceField = null, Text = null, Link = null, Icon = null, PrintFallback = null } : e).ToArray()
             }).ToArray()
-        };
+        }).ToArray();
     }
     public async Task<List<RevisionInfo>> History(Guid id, int after, CancellationToken ct)
     {
@@ -82,18 +90,25 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             await Assets.RequireReady(db, actor.Space, values, kind, ct);
         }
     }
-    internal async Task<Receipt?> Duplicate(Guid? id, Guid operation, string action, CancellationToken ct)
+    internal async Task<Receipt?> Duplicate(Guid? id, Guid operation, string action, string hash, CancellationToken ct)
     {
+        Require(operation != Guid.Empty);
         var prior = await db.Revisions.Where(x => x.SpaceId == actor.Space && x.Operation == operation)
-            .Select(x => new { x.Author, x.BookId, x.Number, x.Action }).SingleOrDefaultAsync(ct);
+            .Select(x => new { x.Author, x.BookId, x.Number, x.Action, x.RequestHash }).SingleOrDefaultAsync(ct);
         if (prior == null) return null;
-        Require(prior.Action == action && prior.Author == actor.User && (id == null || id == prior.BookId), "operation.conflict", 409);
+        // Older revisions cannot prove the original request (for example a Quick Book's inputs).
+        Require(prior.Action == action && prior.Author == actor.User && (id == null || id == prior.BookId) &&
+            prior.RequestHash == hash, "operation.conflict", 409);
+        Require(await Visible().AnyAsync(b => b.Id == prior.BookId, ct), "missing", 404);
         return new(prior.BookId, prior.Number);
     }
-    private async Task<Receipt> Commit(Book book, Revision row, CancellationToken ct, SourceExpectation? source = null, Guid? preview = null)
+    private async Task<Receipt> Commit(Book book, Revision row, CancellationToken ct, SourceExpectation? source = null, Guid? preview = null, CatalogItem? catalog = null)
     {
         await atomic.Run(async () =>
         {
+            if (catalog != null)
+                Require(await db.Catalog.AnyAsync(x => x.Id == catalog.Id && x.Published && x.Version == catalog.Version, ct),
+                    "conflict", 409);
             if (source != null)
                 Require(await db.Memories.AnyAsync(x => x.SpaceId == actor.Space && x.Id == source.Id &&
                     x.Deleted == null && x.Version == source.Version, ct), "conflict", 409);
@@ -112,46 +127,57 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         await realtime.Publish(new(row.SpaceId, row.BookId, row.Number, row.Action), ct);
         return new(row.BookId, row.Number);
     }
-    public async Task<Receipt> Create(NewBook request, CancellationToken ct)
+    public Task<Receipt> Create(NewBook request, CancellationToken ct) =>
+        Create(request.Operation, Operations.Fingerprint(request), () => Task.FromResult(Found(request.Design)), ct);
+
+    public Task<Receipt> Quick(QuickBook request, CancellationToken ct) =>
+        Create(request.Operation, Operations.Fingerprint(request), () => Import(request.Title, request.Memories, ct), ct);
+
+    public Task<Receipt> Copy(Guid id, Guid operation, CancellationToken ct) =>
+        Create(operation, Operations.Fingerprint(new { id, operation }), async () => (await Get(id, ct)).Design, ct);
+
+    private async Task<Receipt> Create(Guid operation, string hash, Func<Task<Design>> load, CancellationToken ct)
     {
-        if (await Duplicate(null, request.Operation, "draft", ct) is { } prior) return prior;
-        _ = Found(request.Design);
-        var book = Book.Draft(actor.Space, request.Design);
+        if (await Duplicate(null, operation, "draft", hash, ct) is { } prior) return prior;
+        var book = Book.Draft(actor.Space, await load());
         db.Books.Add(book);
-        return await Commit(book, book.Record(actor.User, request.Operation, "draft"), ct);
+        return await Commit(book, book.Record(actor.User, operation, "draft") with { RequestHash = hash }, ct);
     }
-    public Task<Receipt> Save(Guid id, BookEdit request, CancellationToken ct) => Save(id, request, null, ct);
-    private async Task<Receipt> Save(Guid id, BookEdit request, SourceExpectation? source, CancellationToken ct)
+    public Task<Receipt> Save(Guid id, BookEdit request, CancellationToken ct) => Save(id, request, null, Operations.Fingerprint(request), ct);
+    internal async Task<Receipt> Save(Guid id, BookEdit request, SourceExpectation? source, string hash, CancellationToken ct, CatalogItem? catalog = null)
     {
-        if (await Duplicate(id, request.Operation, "save", ct) is { } prior) return prior;
+        if (await Duplicate(id, request.Operation, "save", hash, ct) is { } prior) return prior;
         var book = await Load(id, ct);
         _ = Found(request.Design);
         var current = Design.Parse(book.Snapshot);
         var resized = (current.Size != request.Design.Size || current.Landscape != request.Design.Landscape) &&
             request.Design.Pages is { Length: > 0 };
-        var row = book.Save(request.Version, actor.User, request.Operation, request.Design);
-        return await Commit(book, row, ct, source, resized ? request.LayoutPreview ?? Guid.Empty : null);
+        var row = book.Save(request.Version, actor.User, request.Operation, request.Design) with { RequestHash = hash };
+        return await Commit(book, row, ct, source, resized ? request.LayoutPreview ?? Guid.Empty : null, catalog);
     }
-    public Task<Receipt> Page(Guid id, PageEdit request, CancellationToken ct) => Page(id, request, null, ct);
-    internal async Task<Receipt> Page(Guid id, PageEdit request, SourceExpectation? source, CancellationToken ct)
+    public Task<Receipt> Page(Guid id, PageEdit request, CancellationToken ct) => Page(id, request, null, Operations.Fingerprint(request), ct);
+    internal async Task<Receipt> Page(Guid id, PageEdit request, SourceExpectation? source, string hash, CancellationToken ct)
     {
+        Require(request.Page != null);
+        if (await Duplicate(id, request.Operation, "save", hash, ct) is { } prior) return prior;
         var book = await Get(id, ct);
-        var pages = book.Design.Pages.Where(x => x.Id != request.Page.Id).ToList();
+        var pages = book.Design.Pages.Where(x => x.Id != request.Page!.Id).ToList();
         Require(request.Position >= 0 && request.Position <= pages.Count);
-        pages.Insert(request.Position, request.Page);
-        return await Save(id, new(request.Operation, request.Version, book.Design with { Pages = pages.ToArray() }), source, ct);
+        pages.Insert(request.Position, request.Page!);
+        return await Save(id, new(request.Operation, request.Version, book.Design with { Pages = pages.ToArray() }), source, hash, ct);
     }
     public async Task<Receipt> Change(Guid id, string action, Transition request, CancellationToken ct)
     {
-        if (await Duplicate(id, request.Operation, action, ct) is { } prior) return prior;
+        var hash = Operations.Fingerprint(request);
+        if (await Duplicate(id, request.Operation, action, hash, ct) is { } prior) return prior;
         var book = await Load(id, ct);
         if (action is "reopen" or "finalize")
-            return await Commit(book, book.ChangeState(request.Version, actor.User, request.Operation, action == "finalize"), ct);
+            return await Commit(book, book.ChangeState(request.Version, actor.User, request.Operation, action == "finalize") with { RequestHash = hash }, ct);
         var history = db.Revisions.Where(x => x.SpaceId == actor.Space && x.BookId == id);
         var head = await history.SingleAsync(x => x.Number == book.Cursor, ct);
         var number = action == "redo" ? book.Redo : head.Parent;
         Require(number != null, "history.conflict", 409);
         var target = Found(await history.SingleOrDefaultAsync(x => x.Number == number, ct));
-        return await Commit(book, book.Navigate(request.Version, actor.User, request.Operation, head, target, action == "redo"), ct);
+        return await Commit(book, book.Navigate(request.Version, actor.User, request.Operation, head, target, action == "redo") with { RequestHash = hash }, ct);
     }
 }

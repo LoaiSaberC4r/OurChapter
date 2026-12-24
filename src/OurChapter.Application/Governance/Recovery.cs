@@ -77,10 +77,7 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
             if (!books.Contains(revision.BookId) && Design.Parse(revision.Snapshot).MediaIds().Contains(id)) books.Add(revision.BookId);
         return new(await db.Spaces.AnyAsync(s => s.Id == actor.Space && s.PhotoId == id, ct), memories, categories, books.ToArray());
     }
-    private async Task Revoke(CancellationToken ct)
-    {
-        foreach (var item in await db.Publications.Where(x => x.SpaceId == actor.Space && x.State != "revoked").ToListAsync(ct)) item.Revoke();
-    }
+    private Task Revoke(CancellationToken ct) => db.RevokeSpacePublications(actor.Space, ct);
     public Task<Receipt> Decide(Guid id, string action, int version, CancellationToken ct) => atomic.Run(() => DecideCore(id, action, version, ct), ct);
     internal async Task<Receipt> DecideCore(Guid id, string action, int version, CancellationToken ct)
     {

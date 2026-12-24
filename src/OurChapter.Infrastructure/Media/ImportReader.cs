@@ -29,10 +29,10 @@ internal sealed class ReversalJob(IServiceScopeFactory scopes, OurChapterDbConte
     public override string Kind => "reverse";
 }
 
-internal sealed class ImportReader(PrivateStorage files, Processor scanner, StorageLimits limits, Operations operations,
+internal sealed class ImportReader(IPrivateVolume files, Processor scanner, StorageLimits limits, Operations operations,
     IAtomic atomic, Actor actor, OurChapterDbContext db, TimeProvider clock) : IImportReader
 {
-    private sealed record Original(Guid Id, string Path, string Mime, long Size, string? Digest);
+    private sealed record Original(Guid Id, string Path, string Mime, long Size, string? Digest, bool Voice = false);
     private sealed record Manifest(int Schema, Original[]? Originals, ImportEntry[]? Memories, ImportCategory[]? Categories);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 12 };
     private readonly List<Guid> staging = [];
@@ -154,12 +154,13 @@ internal sealed class ImportReader(PrivateStorage files, Processor scanner, Stor
         Require(rows.All(x => x.Content.Photos is { Length: > 0 and <= 100 }), "import.manifest");
         var required = rows.SelectMany(x => x.Content.Photos.Concat(x.Content.Extras ?? [])).ToHashSet();
         var media = new List<ImportFile>();
+        var seen = new HashSet<Guid>();
         foreach (var file in Found(manifest.Originals))
         {
-            Require(file != null && file.Id != Guid.Empty && file.Path == "originals/" + file.Id, "import.manifest");
+            Require(file != null && file.Id != Guid.Empty && file.Path == "originals/" + file.Id && seen.Add(file.Id), "import.manifest");
             if (!required.Remove(file!.Id)) continue;
             var entry = Found(entries.GetValueOrDefault(file.Path));
-            var kind = Asset.Start(actor.User, actor.Space, "shared", file.Mime, file.Size, clock.GetUtcNow()).Kind;
+            var kind = Asset.Start(actor.User, actor.Space, "shared", file.Mime, file.Size, clock.GetUtcNow(), file.Voice).Kind;
             Require(entry.Length == file.Size && entry.Length <= limits.Limit(kind), "import.size", 413);
             await using var part = await entry.OpenAsync(ct);
             using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -180,7 +181,7 @@ internal sealed class ImportReader(PrivateStorage files, Processor scanner, Stor
             Require(part.ReadByte() == -1, "import.size");
             var hash = Convert.ToHexString(digest.GetHashAndReset());
             Require(file.Digest == null || hash == file.Digest, "media.corrupt");
-            media.Add(new(file.Id, file.Mime, file.Size, hash, chunks.ToArray()));
+            media.Add(new(file.Id, file.Mime, file.Size, hash, chunks.ToArray(), file.Voice));
         }
         Require(required.Count == 0, "import.manifest");
         ImportCategory[]? labels = null;

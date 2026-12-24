@@ -97,7 +97,7 @@ internal sealed class RemoveSpace(Erasure service) : IJobHandler
     public string Kind => "erase-space";
     public Task Run(Job job, CancellationToken ct) => service.Remove(job, ct);
 }
-internal sealed class DisposeObject(OurChapterDbContext db, PrivateStorage files) : IJobHandler
+internal sealed class DisposeObject(OurChapterDbContext db, IPrivateVolume files) : IJobHandler
 {
     public string Kind => "dispose-object";
     public async Task Run(Job job, CancellationToken ct)

@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Diagnostics.Metrics;
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
@@ -18,6 +20,69 @@ namespace OurChapter.IntegrationTests;
 
 public sealed partial class Flows
 {
+    private sealed class FailCommitAfterRename(string path) : DbTransactionInterceptor
+    {
+        public bool Observed { get; private set; }
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            if (!File.Exists(path)) return ValueTask.FromResult(result);
+            Observed = true;
+            throw new IOException("Injected interruption before SQL commit");
+        }
+    }
+
+    [Fact]
+    public async Task RenameBeforeRollbackCannotPublishOrDeleteARecoveredArchive()
+    {
+        var measurements = new ConcurrentQueue<string>();
+        using var meter = new MeterListener();
+        meter.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Meter.Name == "OurChapter" && instrument.Name.StartsWith("jobs.", StringComparison.Ordinal))
+                listener.EnableMeasurementEvents(instrument);
+        };
+        void Record<T>(Instrument instrument, T value, ReadOnlySpan<KeyValuePair<string, object?>> tags, object? state) where T : struct
+        {
+            if (tags.Length == 0 || !Equals(tags[0].Value, "export")) return;
+            foreach (var tag in tags)
+                if (tag.Key is not ("kind" or "outcome")) measurements.Enqueue("unexpected");
+            measurements.Enqueue(instrument.Name + (tags.Length > 1 ? "." + tags[1].Value : ""));
+        }
+        meter.SetMeasurementEventCallback<double>(Record);
+        meter.SetMeasurementEventCallback<int>(Record);
+        meter.Start();
+        using var c = FreshClient();
+        var (_, _, memory) = await WithMemory(c);
+        var export = await Create(c, "exports", new OutputRequest(Guid.NewGuid(), "memory", memory.Id));
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        await Prioritize(db, export.Id);
+        var path = Path.Combine(app.Root, $"{export.Id:N}.zip");
+        var fault = new FailCommitAfterRename(path);
+        await using var host = app.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.AddDbContext<OurChapterDbContext>(o => o.AddInterceptors(fault))));
+        using var worker = host.Services.CreateScope();
+        Assert.True(await worker.ServiceProvider.GetRequiredService<JobPump>().Once(Ct));
+        Assert.True(fault.Observed);
+        Assert.True(File.Exists(path));
+        var url = Api + $"exports/{export.Id}/download";
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync(url, Ct)).StatusCode);
+        Assert.False(await db.Notices.AnyAsync(n => n.Source == export.Id, Ct));
+        Assert.False((await db.Artifacts.SingleAsync(a => a.Target == export.Id, Ct)).Published);
+        await Prioritize(db, export.Id);
+        await ProcessJobs();
+        var bytes = await c.GetByteArrayAsync(url, Ct);
+        await scope.ServiceProvider.GetRequiredService<StorageMaintenance>().Sweep(Ct);
+        await ProcessJobs();
+        Assert.True((await db.Artifacts.AsNoTracking().SingleAsync(a => a.Target == export.Id, Ct)).Published);
+        Assert.Equal(1, await db.Notices.CountAsync(n => n.Source == export.Id, Ct));
+        Assert.Equal(bytes, await c.GetByteArrayAsync(url, Ct));
+        Assert.DoesNotContain("unexpected", measurements);
+        foreach (var name in new[] { "jobs.processed.retry", "jobs.retries", "jobs.processed.ok", "jobs.duration", "jobs.queue.delay" })
+            Assert.Contains(name, measurements);
+    }
+
     private sealed class CommitBarrier : DbTransactionInterceptor
     {
         internal readonly TaskCompletionSource Staged = new(TaskCreationOptions.RunContinuationsAsynchronously);

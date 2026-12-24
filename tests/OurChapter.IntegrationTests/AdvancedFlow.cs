@@ -121,6 +121,15 @@ public sealed partial class Flows
         using var to = FreshClient();
         var (_, photo, original) = await WithMemory(from);
         var (_, _, target) = await WithMemory(to);
+        if (Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES") is string fixtures &&
+            File.Exists(Path.Combine(fixtures, "print", "00.jpg")))
+            photo = await UploadBytes(from, await File.ReadAllBytesAsync(Path.Combine(fixtures, "print", "00.jpg"), Ct), "image/jpeg");
+        var recording = Recording(1);
+        var voice = await UploadBytes(from, recording, "audio/wav", true);
+        await ProcessJobs();
+        var source = (await from.GetFromJsonAsync<MemoryView>(Api + $"memories/{original.Id}", Ct))!;
+        (await from.PutAsJsonAsync(Api + $"memories/{original.Id}?version={source.Version}",
+            source.Content with { Photos = [photo], Primary = photo, Extras = [voice] }, Ct)).EnsureSuccessStatusCode();
         var category = (await to.GetFromJsonAsync<MemoryView>(Api + "memories/" + target.Id, Ct))!.Content.Categories.Single();
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var export = await Create(from, "exports", new Application.Publishing.OutputRequest(Guid.NewGuid(), "memory", original.Id));
@@ -133,7 +142,8 @@ public sealed partial class Flows
         var start = await to.PostAsync(Api + "imports?format=zip&operation=" + Guid.NewGuid(), content, Ct);
         var previewId = (await start.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<Receipt>(Ct))!.Id;
         var preview = (await to.GetFromJsonAsync<ImportPreview>(Api + $"imports/{previewId}/preview", Ct))!;
-        Assert.Single(preview.Media);
+        Assert.Single(preview.Media, f => f.Key == photo);
+        Assert.Single(preview.Media, f => f.Key == voice);
         var entry = Assert.Single(preview.Memories);
         var confirmation = new ConfirmImport(previewId, Guid.NewGuid(), preview.Version, new() { [entry.Content.Categories.Single()] = category },
             [new(entry.Id)], true);
@@ -149,6 +159,9 @@ public sealed partial class Flows
         Assert.Equal("succeeded", outcome.Outcome);
         var view = (await to.GetFromJsonAsync<MemoryView>(Api + "memories/" + outcome.Result, Ct))!;
         var importedPhoto = view.Content.Photos.Single();
+        var importedVoice = Assert.Single(view.Content.Extras!);
+        Assert.Contains((await to.GetFromJsonAsync<AssetInfo[]>(Api + "media", Ct))!, a => a.Id == importedVoice && a.Voice);
+        Assert.Equal(recording, await to.GetByteArrayAsync(Api + $"media/{importedVoice}?original=true", Ct));
         Assert.NotEqual(photo, importedPhoto);
         if (Environment.GetEnvironmentVariable("OC_REPORT_DIR") is string report)
             await File.WriteAllTextAsync(Path.Combine(report, "archive.log"), $"Export {exportMs} ms, preview through import {elapsed.ElapsedMilliseconds} ms, ZIP {archive.Length} bytes", Ct);
@@ -207,7 +220,7 @@ public sealed partial class Flows
         Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_SCANNER") == null ||
             Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires media fixtures, scanner and browser");
         using var c = FreshClient();
-        var (_, photo, memory) = await WithMemory(c);
+        var (space, photo, memory) = await WithMemory(c);
         var files = new[] { ("track.mp3", "audio/mpeg"), ("track.wav", "audio/wav"), ("photo.mp4", "video/mp4"), ("note.pdf", "application/pdf") };
         var uploads = files.Select(f => new Upload("shared", f.Item2, new FileInfo(Path.Combine(root!, f.Item1)).Length, f.Item2 == "audio/wav")).ToArray();
         var url = Api + "media/uploads";
@@ -237,6 +250,21 @@ public sealed partial class Flows
         ], Chapter: "البداية", Background: "#EEEEEE", Transition: "fade", Audio: batch[1].Id);
         var design = new Design("Journey", [page], photo, Soundtrack: batch[0].Id, Description: "Photos", Dedication: "For us", Language: "mixed");
         var book = await Create(c, "books", new NewBook(Guid.NewGuid(), design));
+        foreach (var target in new Application.Publishing.ReferenceRequest[]
+        {
+            new(batch[0].Id, "media"), new(batch[1].Id, "media"), new(batch[2].Id, "media"),
+            new(memory.Id, "memory"), new(book.Id, "book"), new(space, "gallery"),
+            new(Guid.Empty, "external", Destination: "https://example.test/album")
+        })
+        {
+            var code = await Create(c, "qr", target);
+            var urlQr = Api + $"qr/{code.Id}";
+            var resolved = await c.GetFromJsonAsync<Application.Publishing.TargetInfo>(urlQr, Ct);
+            Assert.Equal(new Application.Publishing.TargetInfo(target.Target, target.Kind, target.Destination), resolved);
+            Assert.NotEmpty(await c.GetByteArrayAsync(urlQr + "/image", Ct));
+            (await c.DeleteAsync(urlQr, Ct)).EnsureSuccessStatusCode();
+            Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync(urlQr, Ct)).StatusCode);
+        }
         var stored = (await c.GetFromJsonAsync<BookView>(Api + "books/" + book.Id, Ct))!;
         Assert.Equal(design.Snapshot(), stored.Design.Snapshot());
         var controls = await c.GetFromJsonAsync<System.Text.Json.JsonElement>(Api + "books/playback", Ct);
@@ -273,6 +301,34 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsJsonAsync($"{Api}{path}/{stale}/accept", new { Operation = Guid.NewGuid(), Index = 0 }, Ct)).StatusCode);
         var view = (await c.GetFromJsonAsync<BookView>(Api + "books/" + book.Id, Ct))!;
         Assert.Contains(view.Design.Pages[1].Elements, e => e.Text == "before");
+    }
+
+    [Fact]
+    public async Task TagRacePreservesAssociationsAcrossDeletionAndRestore()
+    {
+        using var c = FreshClient();
+        var (_, photo, original) = await WithMemory(c);
+        var prior = (await c.GetFromJsonAsync<MemoryView>(Api + "memories/" + original.Id, Ct))!;
+        var content = prior.Content with { Photos = [photo], Tags = ["Source", "Target"] };
+        var live = await Create(c, "memories", content);
+        var hidden = await Create(c, "memories", content with { Title = "HiddenRecord" });
+        var removal = await Create(c, "deleted", new RemovalInput("memory", hidden.Id, hidden.Version));
+        var tags = (await c.GetFromJsonAsync<TagView[]>(Api + "tags", Ct))!;
+        var source = tags.Single(t => t.Name == "Source");
+        var target = tags.Single(t => t.Name == "Target");
+        var url = Api + "tags/" + source.Id;
+        Task<HttpResponseMessage> Merge(int version) => c.PostAsJsonAsync(url + "/merge",
+            new { Version = version, Target = target.Id, TargetVersion = target.Version }, Ct);
+        var race = await Task.WhenAll(c.PutAsJsonAsync(url, new { Name = "Next", source.Version }, Ct), Merge(source.Version));
+        Assert.Single(race, r => r.IsSuccessStatusCode);
+        Assert.Single(race, r => r.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound);
+        if (race[0].IsSuccessStatusCode) (await Merge(source.Version + 1)).EnsureSuccessStatusCode();
+        Assert.Empty((await c.GetFromJsonAsync<SearchHit[]>(Api + "search?q=hiddenrecord", Ct))!);
+        (await c.PostAsync(Api + $"deleted/{removal.Id}/restore?version={removal.Version}", null, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(hidden.Id, Assert.Single((await c.GetFromJsonAsync<SearchHit[]>(Api + "search?q=hiddenrecord", Ct))!).Id);
+        foreach (var id in new[] { live.Id, hidden.Id })
+            Assert.Equal("Target", Assert.Single((await c.GetFromJsonAsync<MemoryView>(Api + "memories/" + id, Ct))!.Content.Tags!));
+        Assert.Equal(2, Assert.Single((await c.GetFromJsonAsync<TagView[]>(Api + "tags", Ct))!).Uses);
     }
 
     [Fact]
@@ -316,8 +372,26 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.Forbidden, (await outsider.PostAsync(Api + rebuild, null, Ct)).StatusCode);
         db.UserClaims.Add(new IdentityUserClaim<Guid> { UserId = memory.Creator!.Value, ClaimType = "permission", ClaimValue = "search.manage" });
         await db.SaveChangesAsync(Ct);
+        var page = new Canvas(Guid.NewGuid(), 500, 500, [
+            new(Guid.NewGuid(), "text", 0, 0, 400, 100, 1, Text: "OldSnapshot"),
+            new(Guid.NewGuid(), "note", 0, 100, 400, 100, 2, Text: "HiddenNote")]);
+        var book = await Create(client, "books", new NewBook(Guid.NewGuid(), new("Library", [page])));
+        async Task<SearchHit[]> Hits(string q) => (await client.GetFromJsonAsync<SearchHit[]>(Api + "search?q=" + q, Ct))!;
+        Assert.Equal(page.Id, Assert.Single(await Hits("OldSnapshot")).Id);
+        Assert.Empty(await Hits("HiddenNote"));
+        var revised = page with { Elements = [page.Elements[0] with { Text = "ActiveSnapshot" }] };
+        var edit = new BookEdit(Guid.NewGuid(), book.Version, new("Library", [revised]));
         var repair = await Create(client, rebuild, new { });
-        await ProcessJobs();
+        var save = client.PutAsJsonAsync(Api + $"books/{book.Id}/canvas", edit, Ct);
+        await Task.WhenAll(save, ProcessJobs());
+        (await save).EnsureSuccessStatusCode();
+        Assert.Empty(await Hits("OldSnapshot"));
+        Assert.Equal(page.Id, Assert.Single(await Hits("ActiveSnapshot")).Id);
+        Assert.Empty((await outsider.GetFromJsonAsync<SearchHit[]>(Api + "search?q=ActiveSnapshot", Ct))!);
+        var removed = await Create(client, "deleted", new RemovalInput("book", book.Id, book.Version + 1));
+        Assert.Empty(await Hits("ActiveSnapshot"));
+        (await client.PostAsync(Api + $"deleted/{removed.Id}/restore?version={removed.Version}", null, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(page.Id, Assert.Single(await Hits("ActiveSnapshot")).Id);
         Assert.True(await db.Jobs.AnyAsync(j => j.Id == repair.Id && j.Done, Ct));
         Assert.Equal(second.Id, Assert.Single((await client.GetFromJsonAsync<SearchHit[]>(search, Ct))!).Id);
         var fullText = await db.Database.SqlQueryRaw<int>("SELECT FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS Value").SingleAsync(Ct);

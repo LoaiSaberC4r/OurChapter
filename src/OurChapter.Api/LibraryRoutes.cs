@@ -31,12 +31,13 @@ public static class LibraryRoutes
         media.MapGet("/uploads/{id:guid}", (Guid id, Assets h, CancellationToken ct) => h.Status(id, ct));
         media.MapPut("/uploads/{id:guid}", (Guid id, long offset, HttpRequest r, Assets h, CancellationToken ct) => h.Append(id, offset, r.ContentLength, r.Body, ct)).Accepts<Stream>("application/octet-stream");
         media.MapGet("/", (int? offset, Assets h, CancellationToken ct) => h.List(offset ?? 0, ct));
-        media.MapGet("/{id:guid}", async (Guid id, bool? preview, bool? original, bool? playback, string? size, Assets h, CancellationToken ct) => File(await h.Read(id, preview ?? false, original ?? false, ct, playback ?? false, size)));
+        media.MapGet("/{id:guid}", async (Guid id, bool? preview, bool? original, bool? playback, string? size, Assets h, CancellationToken ct) => File(await h.Read(id, preview ?? false, original ?? false, ct, playback ?? false, size)))
+            .MediaDownload("application/pdf", "text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
         var categories = api.MapGroup("/categories").WithTags("Categories");
         categories.MapGet("/", (Categories h, CancellationToken ct) => h.List(ct));
         categories.MapPost("/{id:guid}/reset", (Guid id, int version, Categories h, CancellationToken ct) => h.Reset(id, version, ct));
         categories.MapGet("/default-image", () => Results.Content(
-            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="#ffe9db"/><circle cx="255" cy="103" r="44" fill="#f48d65"/><path fill="#527469" d="M0 230L120 115L310 300H0Z"/><path fill="#27635c" d="M0 300L270 170L400 240V300Z"/></svg>""", "image/svg+xml"));
+            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="#ffe9db"/><circle cx="255" cy="103" r="44" fill="#f48d65"/><path fill="#527469" d="M0 230L120 115L310 300H0Z"/><path fill="#27635c" d="M0 300L270 170L400 240V300Z"/></svg>""", "image/svg+xml")).Produces<string>(200, "image/svg+xml");
         categories.MapPost("/", (CategoryInput r, Categories h, CancellationToken ct) => h.Save(null, r, ct));
         categories.MapPut("/{id:guid}", (Guid id, CategoryInput r, Categories h, CancellationToken ct) => h.Save(id, r, ct));
         var memories = api.MapGroup("/memories").WithTags("Memories");

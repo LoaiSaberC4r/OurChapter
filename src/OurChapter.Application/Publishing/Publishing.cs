@@ -52,11 +52,14 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
     {
         Require(data.Kind is "personal" or "world" or "activity" or "memory" or "category" or "pdf");
         var scope = data.Kind == "personal" ? (Guid?)null : actor.Space;
+        var hash = Operations.Fingerprint(data);
         Require(await Available(db, scope, data.Kind, data.Target, ct), "missing", 404);
         var existing = await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Operation == data.Operation, ct);
         if (existing != null)
         {
             Require(existing.Kind == data.Kind && existing.Target == data.Target && scope == existing.SpaceId, "conflict", 409);
+            Require(existing.RequestHash == hash || existing.RequestHash == null && data.Kind != "pdf" &&
+                data.Print == null && data.Revision == null, "operation.conflict", 409);
             Require((data.Revision == null || existing.Revision == data.Revision) &&
                 (data.Print == null || existing.Options == JsonSerializer.Serialize(data.Print)), "operation.conflict", 409);
             return new Receipt(existing.Id);
@@ -77,7 +80,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
                 print.Pages.All(id => pages.Any(p => p.Id == id))));
             revision = chosen.Number;
         }
-        var item = Publication.Queue(actor.User, actor.Session, scope, data.Operation, data.Kind, data.Target, revision, JsonSerializer.Serialize(print), time.GetUtcNow());
+        var item = Publication.Queue(actor.User, actor.Session, scope, data.Operation, data.Kind, data.Target, revision, JsonSerializer.Serialize(print), time.GetUtcNow(), hash);
         db.Publications.Add(item);
         db.Jobs.Add(new Job { UserId = actor.User, SpaceId = scope, Kind = "export", SessionId = actor.Session, OperationId = data.Operation, Target = item.Id, Due = time.GetUtcNow() });
         return new Receipt(item.Id);

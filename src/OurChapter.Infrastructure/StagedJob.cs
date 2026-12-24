@@ -4,9 +4,9 @@ namespace OurChapter.Infrastructure;
 
 // A scoped worker prepares private output without holding a database transaction.
 // Only the current lease owner can promote a completed set of files.
-public abstract class StagedJob(PrivateStorage storage) : IJobHandler
+public abstract class StagedJob(IPrivateVolume storage) : IJobHandler
 {
-    protected PrivateStorage Files { get; } = storage;
+    protected IPrivateVolume Files { get; } = storage;
     private readonly Dictionary<string, Guid> pending = [];
     public abstract string Kind { get; }
     public abstract Task Run(Job job, CancellationToken ct);
@@ -50,10 +50,9 @@ public abstract class StagedJob(PrivateStorage storage) : IJobHandler
         {
             foreach (var (variant, key) in pending)
             {
-                var path = Files.FilePath(target, variant);
                 // A previous lease may have died after rename. The guarded completion
                 // checks the target is still unpublished before replacing those bytes.
-                File.Move(Files.FilePath(key, "tmp"), path, true);
+                Files.Promote(key, target, variant);
                 promoted.Add(variant);
             }
         }

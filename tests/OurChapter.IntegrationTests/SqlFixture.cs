@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.Data.Common;
 using Microsoft.Extensions.DependencyInjection;
 using OurChapter.Infrastructure.Persistence;
 using Testcontainers.MsSql;
@@ -12,13 +14,51 @@ namespace OurChapter.IntegrationTests;
 
 public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
 {
+    private sealed class CountCommands : DbCommandInterceptor
+    {
+        internal long Count;
+        internal Action<SqlCommand>? Observe;
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command is SqlCommand sql && sql.CommandText.Contains("Score", StringComparison.Ordinal))
+                Observe?.Invoke(sql);
+            return ValueTask.FromResult(result);
+        }
+        public override DbCommand CommandInitialized(CommandEndEventData eventData, DbCommand result)
+        {
+            Interlocked.Increment(ref Count);
+            return result;
+        }
+    }
+    private readonly CountCommands commands = new();
+    internal long Commands => Interlocked.Read(ref commands.Count);
+    internal Action<SqlCommand>? ObserveSearch { set => commands.Observe = value; }
     private readonly MsSqlContainer sql;
     private readonly string scratch = Directory.CreateTempSubdirectory("oc-sql-check-").FullName;
     public SqlFixture()
     {
-        var builder = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest");
+        // Backup verification also starts an isolated server. Keep SQL buffer
+        // pools bounded when both servers share Docker with clamd and Chromium.
+        var builder = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
+            .WithEnvironment("MSSQL_MEMORY_LIMIT_MB", "2048");
         if (Environment.GetEnvironmentVariable("OC_BACKUP_CHECK") == "1")
-            builder = builder.WithBindMount(scratch, "/oc-exchange");
+        {
+            var exchange = Directory.CreateDirectory(Path.Combine(scratch, "work")).FullName;
+            if (OperatingSystem.IsLinux())
+            {
+                // Only the disposable SQL UID needs access. Inherit the ACL on
+                // lease subdirectories. Never mount the key ring or sealed sets.
+                var acl = new System.Diagnostics.ProcessStartInfo("setfacl") { UseShellExecute = false };
+                acl.ArgumentList.Add("-m");
+                acl.ArgumentList.Add("u:10001:rwx,d:u:10001:rwx,d:u:" + Environment.UserName + ":rwx");
+                acl.ArgumentList.Add(exchange);
+                using var grant = System.Diagnostics.Process.Start(acl)!;
+                grant.WaitForExit();
+                if (grant.ExitCode != 0) throw new InvalidOperationException("Cannot grant disposable SQL access to backup exchange.");
+            }
+            builder = builder.WithBindMount(exchange, "/oc-exchange");
+        }
         sql = builder.Build();
     }
     private readonly string signingKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
@@ -26,15 +66,17 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
+        builder.ConfigureServices(s => s.AddDbContext<OurChapterDbContext>(o => o.AddInterceptors(commands)));
         builder.UseSetting("ConnectionStrings:Database", new SqlConnectionStringBuilder(sql.GetConnectionString()) { InitialCatalog = "OurChapterTests" }.ConnectionString);
         builder.UseSetting("Security:SigningKey", signingKey);
         builder.UseSetting("Storage:Root", Root);
         builder.UseSetting("Backup:Root", Path.Combine(scratch, "sets"));
         builder.UseSetting("Backup:Exchange", Path.Combine(scratch, "work"));
-        builder.UseSetting("Backup:SqlExchange", "/oc-exchange/work");
+        builder.UseSetting("Backup:SqlExchange", "/oc-exchange");
         builder.UseSetting("Backup:Keys", Path.Combine(scratch, "keys"));
         builder.UseSetting("PublicOrigin", "https://example.test");
         builder.UseSetting("Scanner:Host", Environment.GetEnvironmentVariable("OC_SCANNER"));
+        builder.UseSetting("Scanner:Port", Environment.GetEnvironmentVariable("OC_SCANNER_PORT") ?? "3310");
         builder.UseSetting("Rendering:Browser", Environment.GetEnvironmentVariable("OC_BROWSER"));
     }
     public async ValueTask InitializeAsync()

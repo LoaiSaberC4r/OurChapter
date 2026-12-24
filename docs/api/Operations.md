@@ -104,14 +104,14 @@ The 203 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/capsules | Member and capsule policy | — | 200 CapsuleView[] |
 | PUT | /api/v1/capsules/{id} | Member and capsule policy | DraftCapsule (id) | 200 Receipt |
 | GET | /api/v1/capsules/{id}/contents | Member and capsule policy | — (id) | 200 Payload |
-| GET | /api/v1/capsules/{id}/media/{file} | Member and capsule policy | — (id, file) | 200 stream |
+| GET | /api/v1/capsules/{id}/media/{file} | Member and capsule policy | — (id, file) | 200/206 stream |
 | POST | /api/v1/capsules/{id}/seal | Member and capsule policy | — (id, version) | 200 — |
 | GET | /api/v1/catalog | Account | — | 200 CatalogView[] |
 | GET | /api/v1/categories | Active membership or pending founder | — | 200 CategoryView[] |
 | POST | /api/v1/categories | Active membership or pending founder | CategoryInput | 200 Receipt |
 | PUT | /api/v1/categories/{id} | Active membership or pending founder | CategoryInput (id) | 200 Receipt |
 | POST | /api/v1/categories/{id}/reset | Active membership or pending founder | — (id, version) | 200 Receipt |
-| GET | /api/v1/categories/default-image | Active membership or pending founder | — | 200 — |
+| GET | /api/v1/categories/default-image | Active membership or pending founder | — | 200 image/svg+xml |
 | GET | /api/v1/deleted | Active membership or pending founder | — (offset) | 200 DeletedItem[] |
 | POST | /api/v1/deleted | Active membership or pending founder | RemovalInput | 200 Receipt |
 | POST | /api/v1/deleted/{id}/approve | Active membership or pending founder | — (id, version) | 200 Receipt |
@@ -121,8 +121,8 @@ The 203 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/exports | Requester and source access | OutputRequest | 202 Receipt |
 | GET | /api/v1/exports/{id} | Requester and source access | — (id) | 200 OutputInfo |
 | DELETE | /api/v1/exports/{id} | Requester and source access | — (id) | 200 — |
-| GET | /api/v1/exports/{id}/download | Requester and source access | — (id) | 200 stream |
-| POST | /api/v1/imports | Requester and active membership | Stream (operation, format) | 200 Receipt |
+| GET | /api/v1/exports/{id}/download | Requester and source access | — (id) | 200/206 stream |
+| POST | /api/v1/imports | Requester and active membership | bytes (operation, format) | 200 Receipt |
 | GET | /api/v1/imports/{id} | Requester and active membership | — (id) | 200 WorkStatus |
 | POST | /api/v1/imports/{id}/cancel | Requester and active membership | — (id) | 200 Receipt |
 | POST | /api/v1/imports/{id}/confirm | Requester and active membership | ConfirmImport (id) | 202 Receipt |
@@ -148,7 +148,7 @@ The 203 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/journey/review/{year} | Active membership or pending founder | — (year, offset) | 200 YearReview |
 | GET | /api/v1/locale | Account | — | 200 AnonymousTypeOfstringAndstringAndstringAndstringAndDateTimeOffsetAndstringAndstring |
 | GET | /api/v1/media | Owner or authorized member | — (offset) | 200 AssetInfo[] |
-| GET | /api/v1/media/{id} | Owner or authorized member | — (id, preview, original, playback, size) | 200 stream |
+| GET | /api/v1/media/{id} | Owner or authorized member | — (id, preview, original, playback, size) | 200/206 stream |
 | GET | /api/v1/media/{id}/dependencies | Space member | — (id) | 200 Dependencies |
 | GET | /api/v1/media/{id}/metadata | Owner or authorized member | — (id) | 200 MediaView |
 | GET | /api/v1/media/{id}/quality | Owner or authorized member | — (id, widthMm, heightMm) | 200 MediaQuality |
@@ -186,7 +186,7 @@ The 203 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/qr | Active membership or pending founder | ReferenceRequest | 200 Receipt |
 | GET | /api/v1/qr/{id} | Active membership or pending founder | — (id) | 200 TargetInfo |
 | DELETE | /api/v1/qr/{id} | Active membership or pending founder | — (id) | 200 — |
-| GET | /api/v1/qr/{id}/image | Active membership or pending founder | — (id) | 200 stream |
+| GET | /api/v1/qr/{id}/image | Active membership or pending founder | — (id) | 200/206 stream |
 | GET | /api/v1/search | Active membership or pending founder | — (Q, Kind, Offset, Limit, From, Until, Category, Tag) | 200 SearchHit[] |
 | GET | /api/v1/search/saved | Requester and active membership | — | 200 SavedFilter[] |
 | POST | /api/v1/search/saved | Requester and active membership | SearchFilter | 200 Receipt |

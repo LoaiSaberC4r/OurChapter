@@ -11,6 +11,44 @@ namespace OurChapter.IntegrationTests;
 
 public sealed partial class Flows
 {
+    [Theory]
+    [InlineData(false, "A4", false)]
+    [InlineData(true, "square", true)]
+    public async Task StaticCanvasPrint(bool high, string size, bool landscape)
+    {
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires browser");
+        using var c = FreshClient();
+        var (_, photo, _) = await WithMemory(c);
+        var canvas = new Canvas(Guid.NewGuid(), 1000, 1000, [
+            new(Guid.NewGuid(), "shape", 50, 50, 350, 350, 1, Icon: "ellipse", Color: "#207040"),
+            new(Guid.NewGuid(), "shape", 155, 155, 140, 140, 2, Icon: "diamond", Color: "#FF9900", Rotation: 45),
+            new(Guid.NewGuid(), "photo", 500, 50, 400, 350, 2, Media: photo),
+            new(Guid.NewGuid(), "frame", 500, 50, 400, 350, 3, Color: "#A02040"),
+            new(Guid.NewGuid(), "sticker", 100, 450, 200, 200, 1, Icon: "heart", Color: "#D01050", Animation: "fade"),
+            new(Guid.NewGuid(), "decoration", 500, 450, 200, 200, 1, Icon: "star", Color: "#1144AA"),
+            new(Guid.NewGuid(), "date", 50, 710, 700, 60, 3, Text: "2026-02-15", Font: "monospace", FontSize: 28),
+            new(Guid.NewGuid(), "text", 60, 790, 880, 105, 3, Text: "Chapter ذكرى", Rotation: 4, FontSize: 40, Bold: true, Italic: true),
+            new(Guid.NewGuid(), "note", 10, 10, 500, 500, 5, Text: "PrivateNote"),
+            new(Guid.NewGuid(), "shape", 0, 0, 1000, 1000, 10, Color: "#000000", Print: false)
+        ], Background: "#FAF0DE");
+        var design = new Design("Print", [new(Guid.NewGuid(), 500, 500, []), canvas]);
+        var book = await Create(c, "books", new NewBook(Guid.NewGuid(), design));
+        var request = new OutputRequest(Guid.NewGuid(), "pdf", book.Id, new(size, landscape, high, [canvas.Id], true), 1);
+        var job = await Create(c, "exports", request);
+        Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsJsonAsync(Api + "exports", request with { Print = null }, Ct)).StatusCode);
+        await ProcessJobs();
+        var bytes = await c.GetByteArrayAsync(Api + $"exports/{job.Id}/download", Ct);
+        using var pdf = PdfDocument.Open(bytes);
+        Assert.Equal(1, pdf.NumberOfPages);
+        var page = pdf.GetPage(1);
+        Assert.True(page.NumberOfImages > 0);
+        Assert.Contains("2026-02-15", page.Text);
+        Assert.DoesNotContain("PrivateNote", page.Text);
+        Assert.Equal(design.Snapshot(), (await c.GetFromJsonAsync<Design>(Api + $"books/{book.Id}/revisions/1", Ct))!.Snapshot());
+        if (Environment.GetEnvironmentVariable("OC_REPORT_DIR") is string root)
+            await File.WriteAllBytesAsync(Path.Combine(root, size + ".sample"), bytes, Ct);
+    }
+
     private async Task StudioWorkflow(HttpClient alice, HttpClient bob, Guid photo, Guid category, Guid qr)
     {
         var data = new MemoryContent("First", new(2024, 3, 4), [photo], [category], Description: "Original");

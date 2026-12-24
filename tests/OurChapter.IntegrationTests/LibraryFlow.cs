@@ -101,6 +101,7 @@ public sealed partial class Flows
         var quick = new QuickBook(Guid.NewGuid(), "book", [memory.Id]);
         var book = await Create(alice, "books/quick", quick);
         Assert.Equal(book, await Create(alice, "books/quick", quick));
+        Assert.Equal(HttpStatusCode.Conflict, (await alice.PostAsJsonAsync(Api + "books/quick", quick with { Title = "changed" }, Ct)).StatusCode);
         using (var auditScope = app.Services.CreateScope())
         {
             var db = auditScope.ServiceProvider.GetRequiredService<OurChapterDbContext>();

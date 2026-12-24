@@ -25,6 +25,12 @@ One OurChapterDbContext uses SQL Server with Identity and explicit per-module co
 | 20261222124907 ImportStaging | Private preview chunks and expiry |
 | 20261222130650 RecoveryBoundary | Optional UTC recovery point and backup retirement timestamp |
 | 20261222130840 SearchProjection | Persisted normalized title, location, body and category name with a filtered tenant and title index |
+| 20261224115157 SearchAndRequestIntegrity | Request fingerprints for revisions and exports, normalized metadata and current book search lines |
+| 20261224115701 MaterializeMemoryKeys | Trigger-maintained title, location and body keys, with existing title index preserved |
+
+The new nullable request hashes distinguish old rows whose incoming payload cannot be reconstructed. Existing snapshots stay unchanged. A retry with an ambiguous pre-upgrade operation key receives 409. Reconcile the current resource before starting a new operation.
+
+The books.ProjectSearch trigger replaces lines on snapshot or deletion changes. The key is (SpaceId, BookId, PageId, Position), with position −1 for chapter text. A composite foreign key removes only derived lines on hard deletion. The memories.ProjectSearch trigger refreshes normalized fields in the same transaction. EF uses trigger-compatible writes on both tables. Do not enable direct OUTPUT without INTO on these targets. Backfills visit books eight at a time and memories 100 at a time. Migration locks and log usage can span the whole upgrade. Rehearse with representative data and budget space for the rebuild. Verify both triggers alongside the EF model, since model drift alone cannot detect a missing trigger.
 
 TenantPhotos narrows the asset kind to 20 characters. The known values are photo, video, audio and attachment. Review out-of-band data before any existing database upgrade. Two manually authored foreign keys use a stored computed discriminator and unique index because a personal asset has a nullable tenant and EF alternate keys cannot represent it. Keep these constraints during future schema changes.
 

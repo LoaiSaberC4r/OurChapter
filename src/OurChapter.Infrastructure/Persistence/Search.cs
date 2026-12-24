@@ -109,8 +109,8 @@ internal sealed class SqlSearch(OurChapterDbContext db, Actor actor, IAtomic ato
             Title = c.Name,
             Summary = c.Arabic,
             Preview = null,
-            Score = SearchText.Key(c.Name) == key || SearchText.Key(c.Arabic ?? "") == key ? exact :
-            SearchText.Key(c.Name + " " + (c.Arabic ?? "")).Contains(key) ? title : 0,
+            Score = EF.Property<string>(c, "EnglishKey") == key || EF.Property<string>(c, "ArabicKey") == key ? exact :
+            EF.Property<string>(c, "NameKey").Contains(key) ? title : 0,
             Book = null
         }));
         if (Include("tag")) await Add(tags.Select(t => new Candidate
@@ -130,8 +130,8 @@ internal sealed class SqlSearch(OurChapterDbContext db, Actor actor, IAtomic ato
             Title = b.Title,
             Summary = null,
             Preview = null,
-            Score = SearchText.Key(b.Title) == key ? exact : SearchText.Key(b.Title).StartsWith(key) ? prefix :
-            SearchText.Key(b.Title).Contains(key) ? title : 0,
+            Score = EF.Property<string>(b, "TitleKey") == key ? exact : EF.Property<string>(b, "TitleKey").StartsWith(key) ? prefix :
+            EF.Property<string>(b, "TitleKey").Contains(key) ? title : 0,
             Book = null
         }));
         if (Include("media")) await Add(db.Assets.Where(a => a.SpaceId == space && a.Scope == "shared" && a.State == "ready" && a.Deleted == null)
@@ -142,7 +142,7 @@ internal sealed class SqlSearch(OurChapterDbContext db, Actor actor, IAtomic ato
                 Title = a.Mime,
                 Summary = a.Kind,
                 Preview = a.Id,
-                Score = SearchText.Key(a.Mime + " " + a.Kind).Contains(key) ? detail : 0,
+                Score = EF.Property<string>(a, "MediaKey").Contains(key) ? detail : 0,
                 Book = null
             }));
         if (Include("capsule")) await Add(db.Capsules.Where(c => c.SpaceId == space && (c.Author == user || c.Sealed && c.Recipient == user))
@@ -153,8 +153,8 @@ internal sealed class SqlSearch(OurChapterDbContext db, Actor actor, IAtomic ato
                 Title = c.Title,
                 Summary = null,
                 Preview = null,
-                Score = SearchText.Key(c.Title) == key ? exact :
-                SearchText.Key(c.Title).Contains(key) ? title : 0,
+                Score = EF.Property<string>(c, "TitleKey") == key ? exact :
+                EF.Property<string>(c, "TitleKey").Contains(key) ? title : 0,
                 Book = null
             }));
         if (Include("chapter") || Include("page"))
@@ -163,23 +163,18 @@ internal sealed class SqlSearch(OurChapterDbContext db, Actor actor, IAtomic ato
             var chapters = Include("chapter");
             var pages = Include("page");
             results.AddRange(await db.Database.SqlQuery<Candidate>($"""
-                SELECT TOP ({cap}) p.Id, hit.Kind, b.Title, LEFT(hit.Summary,160) Summary,
+                SELECT TOP ({cap}) l.PageId Id, hit.Kind, b.Title, MIN(l.Summary) Summary,
                     CAST(NULL AS uniqueidentifier) Preview, hit.Score, b.Id Book
-                FROM books.Books b
+                FROM books.SearchLines l
+                JOIN books.Books b ON b.SpaceId=l.SpaceId AND b.Id=l.BookId AND b.Deleted IS NULL
                 JOIN couple.Spaces s ON s.Id=b.SpaceId AND s.Restricted=0
                 JOIN couple.Members m ON m.SpaceId=b.SpaceId AND m.UserId={user}
-                CROSS APPLY OPENJSON(b.Snapshot,'$.Pages') WITH (Id uniqueidentifier, Chapter nvarchar(200), Elements nvarchar(max) AS JSON) p
-                CROSS APPLY (
-                    SELECT 'chapter' Kind, p.Chapter Summary, {detail} Score
-                    WHERE {chapters}=1 AND CHARINDEX({key},dbo.SearchKey(p.Chapter))>0
-                    UNION ALL
-                    SELECT 'page', MIN(e.[Text]), {page}
-                    FROM OPENJSON(p.Elements) WITH (Kind nvarchar(32), [Text] nvarchar(max)) e
-                    WHERE {pages}=1 AND e.Kind IN ('text','date') AND CHARINDEX({key},dbo.SearchKey(e.[Text]))>0
-                    HAVING COUNT(*)>0
-                ) hit
-                WHERE b.SpaceId={space} AND b.Deleted IS NULL
-                ORDER BY hit.Score DESC, p.Id, b.Id, hit.Kind
+                CROSS APPLY (VALUES(CASE WHEN l.Position=-1 THEN 'chapter' ELSE 'page' END,
+                    CASE WHEN l.Position=-1 THEN {detail} ELSE {page} END)) hit(Kind,Score)
+                WHERE l.SpaceId={space} AND CHARINDEX({key},l.SearchKey)>0
+                    AND (({chapters}=1 AND l.Position=-1) OR ({pages}=1 AND l.Position>=0))
+                GROUP BY l.PageId, hit.Kind, b.Title, hit.Score, b.Id
+                ORDER BY hit.Score DESC, l.PageId, b.Id, hit.Kind
                 """).ToListAsync(ct));
         }
         return results.OrderByDescending(x => x.Score).ThenBy(x => new System.Data.SqlTypes.SqlGuid(x.Id))

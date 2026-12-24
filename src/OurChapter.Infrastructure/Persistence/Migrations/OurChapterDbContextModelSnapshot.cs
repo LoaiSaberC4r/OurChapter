@@ -305,6 +305,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastActivity")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("MediaKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey([Mime]+N' '+[Kind])", true);
+
                     b.Property<string>("Metadata")
                         .HasColumnType("nvarchar(max)");
 
@@ -398,6 +403,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("TitleKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey([Title])", true);
+
                     b.Property<DateTimeOffset?>("Updated")
                         .HasColumnType("datetimeoffset");
 
@@ -408,6 +418,8 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Books", "books");
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("OurChapter.Domain.Capsule", b =>
@@ -444,6 +456,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("TitleKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey([Title])", true);
 
                     b.Property<int>("Version")
                         .IsConcurrencyToken()
@@ -498,6 +515,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("Arabic")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("ArabicKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey(ISNULL([Arabic],N''))", true);
+
                     b.Property<string>("Color")
                         .HasColumnType("nvarchar(max)");
 
@@ -518,6 +540,11 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Description")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("EnglishKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("nvarchar(max)")
+                        .HasComputedColumnSql("dbo.SearchKey([Name])", true);
 
                     b.Property<bool>("Hidden")
                         .HasColumnType("bit");
@@ -737,8 +764,7 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("BodyKey")
                         .ValueGeneratedOnAddOrUpdate()
-                        .HasColumnType("nvarchar(max)")
-                        .HasComputedColumnSql("dbo.SearchKey(ISNULL([Description],N''))", true);
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<DateTimeOffset?>("Created")
                         .HasColumnType("datetimeoffset");
@@ -771,8 +797,7 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("LocationKey")
                         .ValueGeneratedOnAddOrUpdate()
-                        .HasColumnType("nvarchar(max)")
-                        .HasComputedColumnSql("dbo.SearchKey(ISNULL([Location],N''))", true);
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("PhotoKind")
                         .ValueGeneratedOnAddOrUpdate()
@@ -798,8 +823,7 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("TitleKey")
                         .ValueGeneratedOnAddOrUpdate()
                         .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)")
-                        .HasComputedColumnSql("CONVERT(nvarchar(200),dbo.SearchKey([Title]))", true);
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<DateTimeOffset?>("Updated")
                         .HasColumnType("datetimeoffset");
@@ -825,6 +849,8 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_Memory_Required", "LEN(LTRIM([Title]))>0 AND [Date]>'00010101'");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("OurChapter.Domain.MemoryCategory", b =>
@@ -1081,6 +1107,10 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("RequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<int?>("Revision")
                         .HasColumnType("int");
 
@@ -1179,6 +1209,10 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<int?>("Parent")
                         .HasColumnType("int");
+
+                    b.Property<string>("RequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<string>("Snapshot")
                         .IsRequired()

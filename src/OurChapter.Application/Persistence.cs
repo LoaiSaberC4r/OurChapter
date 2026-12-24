@@ -6,6 +6,7 @@ public partial interface IStore
     DbSet<OperationItem> OperationItems { get; }
     DbSet<Tag> Tags { get; }
     DbSet<MemoryTag> MemoryTags { get; }
+    Task FlushTagBatch(CancellationToken ct);
     DbSet<Job> Jobs { get; }
     Task<int> SaveChangesAsync(CancellationToken ct);
 }

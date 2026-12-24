@@ -15,7 +15,7 @@ services.AddBackend(builder.Configuration);
 services.AddOurChapterCors(builder.Configuration);
 services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
     context.ProblemDetails.Extensions["traceId"] = context.HttpContext.TraceIdentifier);
-services.AddOpenApi();
+services.AddOpenApi(ApiContract.Configure);
 services.AddOpenTelemetry().WithTracing(t => t.AddAspNetCoreInstrumentation()).WithMetrics(m => m.AddAspNetCoreInstrumentation());
 services.AddSignalR();
 services.AddHostedService<PresenceMonitor>();
