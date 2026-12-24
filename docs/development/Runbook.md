@@ -69,45 +69,67 @@ Set `Retention__ActivityDays` (365), `Retention__AuditDays` (730), `Books__Maxim
 4. For a point after the set completed, pass a URL-encoded UTC instant as `until` to verification. Requires SQL Server 2022 on UTC, FULL recovery with an established log chain, and a copy-only active log that covers the interval. Verification checks log coverage and SQL continuity, applies STOPAT, checks for absence of a later committed audit and compares storage. A gap, a missing key or a changed object inventory fails verification. This workflow does not assemble externally archived intervening logs. Do not use a failed verification as a recovery point.
 5. No restore endpoint promotes a copy. Use `RecoveryHold=true` on both hosts for any out-of-band recovery. Keep the environment isolated. Sessions, challenges, deliveries and jobs from a historical snapshot are unsafe. Treat all restored spaces as restricted. Never serve the copy without an independent current deletion and restriction record, credential invalidation and a separate release process.
 
-## Verification
+## Full backend verification
+
+Use a fresh shell at the repository root, Docker with Linux containers, PowerShell 7, .NET 10, Python 3.13 in a disposable virtual environment, FFmpeg and ffprobe 8 or later with HEIC support, and a browser with a working sandbox. Use test credentials only. The SQL fixtures create and remove their own SQL Server 2022 containers. Do not point tests at an application database. Keep actual email delivery disabled. Reserve several GB for synthetic media, images, SQL and the backup exchange.
 
 ```powershell
-dotnet --info
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$env:DOTNET_PROCESSOR_COUNT = '4'
+$env:MSBUILDDISABLENODEREUSE = '1'
 dotnet tool restore
 dotnet restore
-dotnet build --configuration Release --no-restore
+dotnet build OurChapter.sln -c Release --no-restore
 dotnet tool run dotnet-ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build
-$env:OC_BROWSER='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-$env:OC_SCANNER='127.0.0.1'
-$env:OC_OPENAPI=Join-Path $PWD 'docs/api/openapi-v1.json'
-dotnet test --configuration Release --no-build
-./scripts/update-api.ps1 -Document $env:OC_OPENAPI
 dotnet list OurChapter.sln package --vulnerable --include-transitive --no-restore
-```
-
-Set OC_BROWSER and OC_SCANNER only when the native browser, FFmpeg and a running trusted ClamAV server are available. A standalone local test scanner can be started with `docker run --rm -d --name oc-test-scanner -p 127.0.0.1:3310:3310 clamav/clamav:1.5.4` if the port is free. Wait for the scanner to become healthy. Compose keeps its scanner on an internal network. Without the opt-ins, the browser experiment and/or full library workflow are skipped. Testcontainers creates a separate SQL Server 2022 container for the integration fixture. The fixture never targets the configured application database. Use scripts/verify.ps1 for a faster run without SQL Server and -IncludeSqlServerIntegration to include it.
-
-CI restores tools and packages, builds Release, checks model drift, runs tests, publishes TRX and builds both images. CI does not deploy. Run docker compose config --quiet after setting the two required variables. Use docker compose down to stop local services without removing volumes. See [OC-MASTER-003 results](OC-MASTER-003.md) for local measurements.
-
-## Additional opt-in checks
-
-Use a separate temporary directory for synthetic fixtures. Install python-docx, pillow-heif, PyMuPDF and zxing-cpp in a development virtual environment. Run FFmpeg on PATH. In PowerShell with OC_BROWSER and OC_SCANNER set, run the following from the repository root.
-
-```powershell
-$env:OC_MEDIA_FIXTURES = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+python -m pip install python-docx==1.2.0 pillow-heif==1.4.0 PyMuPDF==1.26.7 zxing-cpp==2.3.0
+$work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+$env:OC_BROWSER = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+$env:OC_MEDIA_FIXTURES = Join-Path $work.FullName 'fixtures'
+$env:OC_REPORT_DIR = (New-Item -ItemType Directory -Path (Join-Path $work.FullName 'reports')).FullName
+$env:OC_OPENAPI = Join-Path $env:OC_REPORT_DIR 'openapi-v1.json'
+$env:OC_SCANNER = '127.0.0.1'
+$env:OC_SCANNER_PORT = '13311'
+$env:Scanner__Port = $env:OC_SCANNER_PORT
+$env:OC_BACKUP_CHECK = '1'
+$env:OC_TEST_COMPOSE_PROJECT = 'oc004check'
+$env:EMAIL_ENABLED = 'false'
+$env:EmailOutbox__Enabled = 'false'
+$env:MSSQL_SA_PASSWORD = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'Az1!'
+$env:OC_SIGNING_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
 python scripts/media-fixtures.py $env:OC_MEDIA_FIXTURES --large
-$env:OC_REPORT_DIR = $env:OC_MEDIA_FIXTURES
-$env:OC_BACKUP_CHECK = "1" # disposable SQL Server with a private exchange bind mount
-$env:OC_OPENAPI = Join-Path $env:OC_REPORT_DIR "openapi-v1.json"
-$env:OC_TEST_COMPOSE_PROJECT = "oc003check"
+docker compose -p $env:OC_TEST_COMPOSE_PROJECT config --quiet
 docker compose -p $env:OC_TEST_COMPOSE_PROJECT build api worker scanner
-dotnet test OurChapter.sln --configuration Release --no-build
-python scripts/inspect-print.py
-./scripts/update-api.ps1 -Document $env:OC_OPENAPI
+$scanner = docker run --rm -d -p "127.0.0.1:$($env:OC_SCANNER_PORT):3310" "$($env:OC_TEST_COMPOSE_PROJECT)-scanner"
+try {
+    for ($i = 0; $i -lt 60; $i++) {
+        if ((docker inspect -f '{{.State.Health.Status}}' $scanner) -eq 'healthy') {break}
+        Start-Sleep -Seconds 3
+    }
+    if ($i -eq 60) {throw 'Scanner unavailable'}
+    $results = Join-Path $work.FullName 'results'
+    dotnet test OurChapter.sln -c Release --no-build --logger trx --results-directory $results
+    python scripts/check-results.py $results
+    python scripts/inspect-print.py
+    ./scripts/update-api.ps1 -Document $env:OC_OPENAPI
+    git diff --exit-code -- docs/api
+    foreach ($run in 1,2) {
+        dotnet test tests/OurChapter.IntegrationTests -c Release --no-build --filter FullyQualifiedName~WorkerProcessDeath --logger trx --results-directory "$results/recovery-$run"
+    }
+} finally {
+    docker stop $scanner
+    docker compose -p $env:OC_TEST_COMPOSE_PROJECT down --volumes
+}
 ```
 
-The Compose smoke test requires Docker Desktop with host.docker.internal. It uses one-off containers, binds a random loopback port and uses a separate database on the SQL Testcontainer. It stops the containers after probing readiness. The load test writes development-only plan XML and timings to OC_REPORT_DIR. The optional --large flag adds 12 full-resolution JPEGs for the upload, proposal, acceptance and high-quality print workload. Keep these outside version control.
+Reserve a fresh Compose project name. Cleanup removes that test project's volumes. On memory-limited machines run one suite at a time. Each disposable SQL instance has a 2,048 MB memory limit and the isolated backup test starts a second instance. On Linux follow [the workflow](../../.github/workflows/ci.yml) with google-chrome, fonts-noto-core and acl. The Linux Compose override maps host.docker.internal to host-gateway. Only the scratch exchange mounts into SQL Server. The fixture grants SQL UID 10001 inherited access there. Do not run the suite as root or disable the Chromium sandbox.
 
-The scanner image raises the stream and single-file ceilings to 512 MiB for the 500 MB video limit. Keep scanner limits in step with Storage__PhotoBytes, VideoBytes, AudioBytes, AttachmentBytes, VoiceSeconds, ChunkBytes and Batch. Storage__IdleHours controls incomplete upload cleanup, initially 48 hours. Terminal processing failures stay unavailable for retry. The health endpoint for platform operators checks batches of 250 objects.
+The full gate requires all four TRX files, no skipped cases, all workload reports and the synthetic photo set. Missing prerequisites, missing measurements and P95 at or above 500 ms on regular sample groups fail the check. Retain TRX and sanitized measurements privately. The separate inspection script verifies PDFs and decodes the QR. Keep media, SQL plans, restores and credentials out of Git. A run without OC_* prerequisites or the faster scripts/verify.ps1 is useful during development and leaves release checks outstanding.
+
+The scanner allows 512 MiB streams and individual files, 1024 MiB total scan size and 480,000 ms to scan. Keep AlertExceedsMax enabled. An incomplete scan must withhold the object. The 500,000,000-byte MP4 test uses container padding to measure transport and scanner limits separately from duration. Keep these settings aligned with Storage__PhotoBytes, VideoBytes, AudioBytes, AttachmentBytes, VoiceSeconds, ChunkBytes and Batch. Storage__IdleHours defaults to 48. The operator storage check visits 250 objects at a time.
+
+Collect the OurChapter meter and activity source through an approved OpenTelemetry exporter. jobs.processed counts attempts by kind and outcome. jobs.duration and jobs.queue.delay are in seconds. Queue delay measures creation to first claim, including scheduled waiting. jobs.retries counts subsequent claims. Use correlation IDs for troubleshooting and never add payloads, tokens, identifiers or file paths as metric dimensions. Configure collector access, retention and alerts separately.
+
 
 For Web Push provide Push__AllowedHosts__0 and any additional exact HTTPS hosts, Push__Subject, Push__PublicKey and Push__PrivateKey from protected configuration to both processes. Use a VAPID key pair in URL-safe base64 format. Never put private keys in source control. Opt-in remains disabled with incomplete configuration. A 404 or 410 from the provider retires the subscription. Other transport failures follow the durable job retry policy. The provider test intercepts the HTTP request locally.

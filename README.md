@@ -4,6 +4,8 @@ OurChapter is a private memory library and book studio for two partners. This re
 
 ## Start locally
 
+See the [backend candidate report](docs/development/OC-MASTER-004.md), [full verification runbook](docs/development/Runbook.md#full-backend-verification) and [integration guide](docs/api/Frontend-Integration.md).
+
 Use a .NET 10 SDK, SQL Server, Docker with Linux containers, and PowerShell 7. The SDK and EF CLI are pinned in global.json and dotnet-tools.json. From the root, run the following in a fresh shell for a disposable local database.
 
 ```powershell

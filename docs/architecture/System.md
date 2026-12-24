@@ -21,11 +21,15 @@ The master task replaces the prior BuildingBlock dependency graph. The original 
 
 ## Read models and collaboration
 
-Normalized memory and category search columns are SQL computed projections. Tag associations update with their memories. Queries for other resource types read the current rows and OPENJSON page data. A revision cannot repopulate a stale document. SQL Server full-text services are optional. SearchMaintenance recomputes the stored projections for an authorized space in bounded batches.
+SQL Server maintains normalized search keys at write time. Memory title, location and body use a trigger because the optimizer expanded the computed expressions during ranking. Category, book, media and capsule metadata use persisted computed columns. A separate trigger projects only current chapter and visible text/date fields from the book snapshot into books.SearchLines. Search joins those lines to the active book, space and member. The single-page reader still uses parameterized OPENJSON. SearchMaintenance refreshes current values under a live administrative grant in batches of 100 memories or categories and eight books. SQL Server full-text services remain optional.
+
+Tag changes page by memory ID. Each group of up to 100 associations flushes inside the same serializable transaction and releases tracked memory, link and audit state. A failed bulk or import item rolls back its SQL savepoint before writing the independent failure result. See [ADR 002](../adr/002-Command-and-query-boundaries.md).
 
 The API stores each connection locally and leases presence in SQL. Each host follows committed audit changes and book revisions, validates its own subscribers and expires stale registrations. Reconnection uses the latest committed memory or a revision cursor. Delivery can repeat. Treat a hint as a reason to reload through the authorized resource endpoint.
 
 ## Job execution
+
+Application slices use IObjects. Hosts bind it to the same IPrivateVolume used for readiness, codecs, staging, recovery and backups. Replacements must offer a private mounted filesystem, random access and atomic same-volume promotion. A remote blob store would need a compatible staging adapter. Archives iterate 128 memories, four books or revisions and 64 asset descriptors at a time. Each book captures a revision ceiling. File bytes stream with one 128 KiB buffer. Scoped reference sets, the manifest and ZIP directory still scale with entry count.
 
 Domain changes, outbox records and scheduled jobs use the same DbContext. JobPump uses a conditional SQL claim and per-kind concurrency limits. See JobPolicies for lease length, renewal, timeout, attempts and backoff. A separate scope renews long leases. Completion checks the current lease and rowversion. A restart reclaims expired work. Bulk and import items commit independently with their outcomes. The artifact journal records target, staging ID, length and digest before promotion. The worker checks the publication boundary again before committing. Retry needs jobs.retry. There is no exactly-once SMTP guarantee. The legacy email dispatcher has a separate configurable lease, status and retry counter. Corrections should retain atomic request writes and idempotent consumer behavior.
 

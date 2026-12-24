@@ -16,6 +16,12 @@ Upload initiation, final chunk association, retry and cancellation, interaction 
 
 JobPump separates work on temporary media or export files from the serializable transaction that revalidates the lease and current authority. Purge, capsule notification and delivery queue writes also hold their eligibility reads through commit. Transport requests to push providers run outside these locks. See [security boundaries](../architecture/Security.md) for remaining failure windows.
 
-## Reading individual book pages
+## Search and mutation boundaries
+
+The OC-MASTER-004 measurements distinguish a point read from ranked search across books. Search uses a transactional projection of the current snapshot to avoid reparsing every page on each query. The projection never grants access. Rebuild operates on locked current values and leaves user versions unchanged. See the [schema](../database/Schema.md) and [measurements](../development/OC-MASTER-004.md#performance).
+
+Synchronous tag rename and merge retain one transaction across keyset batches. Their internal saves bound tracking and preserve audit generation. SQL locks can last for the entire request. Publication revocation updates state and version in one statement under the existing resource transaction. Independent asynchronous items establish a savepoint before applying writes, including direct SQL. A failed item rolls back before its result commits.
+
+## Single-page projection
 
 IBookPageReader is an application-owned query contract. The SQL Server provider uses parameterized OPENJSON on a single book snapshot and projects one canvas. The SQL joins the space and membership tables explicitly because database SQL bypasses EF visibility filters. The application applies the same media availability and placeholder rules as a full book read. This reduces bytes returned to the process and application deserialization cost. SQL still has to inspect the page array. A normalized page store would require write-path and historical migration work.

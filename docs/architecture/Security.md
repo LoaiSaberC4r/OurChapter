@@ -24,6 +24,12 @@ Set RecoveryHold=true outside the database on both hosts before restoring any ba
 
 ## Worker and transfer boundaries
 
+Deletion, withdrawal and restriction revoke every outstanding publication for the affected space with one conditional update under the caller's transaction. Personal revocation is scoped to the account. Each affected version advances once. Job completion must still observe a queued publication and a live lease. File copying rechecks the job, account, session, space, publication, target and asset before each original and at 8 MiB intervals. It checks lengths and available SHA-256 digests. This protects unpublished staging separately from the shorter response checks below.
+
+Reconciliation may discard abandoned intent files after a job finishes. It checks lease ownership under serializable isolation and protects committed bytes even when a previous attempt produced the same digest. A recovery retry regenerates from authorized input. Before an intent exists, the aged-orphan sweep protects active work and requires a second observation. Never treat a file on disk as publication authority.
+
+The search projection is private data. Grant the application only the access needed for current searches and normal mutations. A query for page text joins the active space, member and book explicitly. Notes, capsule bodies, historic revisions, links and playback fallbacks stay out of that projection. The search rebuild job checks its grant, space and lease at each batch. Keep plans, generated PDFs, TRX diagnostics and backup exchange data in restricted storage.
+
 The request host reads an upload chunk before taking SQL locks. It revalidates the session and current space, ownership, upload state, offset and chunk hash before committing the chunk. The response stream rechecks the session, membership and resource every 256 KiB. A restriction terminates the response at the next boundary. The client may already have received earlier data.
 
 Media and export jobs use random temporary names under the private root. Decoding, scanning, archive assembly and rendering run outside the final serializable transaction. The worker checks the lease, account, space and current asset or publication state before saving. Exports also check the original session and target. The worker moves staged files into place while SQL changes are uncommitted. A rejected job discards staging files. A partial move triggers cleanup, with retry inputs retained. Downloads always require a committed ready record.
