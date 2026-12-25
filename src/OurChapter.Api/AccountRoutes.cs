@@ -12,7 +12,9 @@ public static class AccountRoutes
             await d.Send<Register, bool>(r, ct);
             return TypedResults.Accepted((string?)null);
         }).AllowAnonymous();
-        auth.MapPost("/login", (Login r, IAccounts a, CancellationToken ct) => a.Login(r, ct)).AllowAnonymous();
+        auth.MapPost("/login", (Login r, IAccounts a, CancellationToken ct) => a.Login(r, ct))
+            .AllowAnonymous()
+            .ProducesProblem(StatusCodes.Status401Unauthorized);
         auth.MapPost("/refresh", (Rotate r, IAccounts a, CancellationToken ct) => a.Rotate(r, ct)).AllowAnonymous();
         auth.MapPost("/logout", (IAccounts a, CancellationToken ct) => a.Revoke(null, ct));
         foreach (var purpose in new[] { "verify", "reset", "change" })

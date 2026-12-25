@@ -19,6 +19,7 @@ public static class LibraryRoutes
         space.MapPost("/", (Personalize r, Couples h, CancellationToken ct) => h.Create(r, ct));
         space.MapPut("/", (Personalize r, Couples h, CancellationToken ct) => h.Edit(r, ct));
         var invites = api.MapGroup("/invitations").WithTags("Invitations");
+        invites.MapGet("/", (Couples h, CancellationToken ct) => h.PendingInvitation(ct));
         invites.MapPost("/", (Invite r, Couples h, CancellationToken ct) => h.Send(r, ct));
         invites.MapPost("/resend", (Couples h, CancellationToken ct) => h.Send(null, ct));
         invites.MapDelete("/", (Couples h, CancellationToken ct) => h.Cancel(ct));

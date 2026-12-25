@@ -8,6 +8,7 @@ public static class Errors
             ["language.invalid"] = ("Choose Arabic, English or mixed text", "اختر العربية أو الإنجليزية أو نصاً مختلطاً"),
             ["account.invalid"] = ("Account details could not be updated", "تعذر تحديث بيانات الحساب"),
             ["auth.denied"] = ("Check your credentials and verification code", "تحقق من بيانات الدخول ورمز التحقق"),
+            ["auth.two_factor_required"] = ("Enter your two-factor verification code", "أدخل رمز التحقق الثنائي"),
             ["book.locked"] = ("Reopen the book before editing", "أعد فتح الكتاب قبل التعديل"),
             ["feature.disabled"] = ("This operation is currently disabled", "هذه العملية غير متاحة حاليًا"),
             ["import.selection"] = ("Check the selected import entries", "تحقق من العناصر المحددة للاستيراد"),

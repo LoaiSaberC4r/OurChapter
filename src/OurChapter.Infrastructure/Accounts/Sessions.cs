@@ -25,13 +25,26 @@ internal sealed partial class Accounts
         }
         var locked = await users.IsLockedOutAsync(user);
         if (locked || !user.EmailConfirmed || user.Suspended || user.ErasureRequested ||
-           !await users.CheckPasswordAsync(user, data.Password) || !await SecondFactor(user, data.SecondFactor))
+           !await users.CheckPasswordAsync(user, data.Password))
         {
             if (!locked && user.EmailConfirmed) await users.AccessFailedAsync(user);
             Record(user.Id, "login.failed");
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             throw Denied();
+        }
+        if (user.TwoFactorEnabled)
+        {
+            if (string.IsNullOrWhiteSpace(data.SecondFactor))
+                throw new Rule("auth.two_factor_required", 401);
+            if (!await SecondFactor(user, data.SecondFactor))
+            {
+                await users.AccessFailedAsync(user);
+                Record(user.Id, "login.failed");
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                throw Denied();
+            }
         }
         Check(await users.ResetAccessFailedCountAsync(user));
         var session = new Session
