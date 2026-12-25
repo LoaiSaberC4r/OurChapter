@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 203 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 204 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -138,6 +138,7 @@ The 203 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/interactions | Active membership or pending founder | InteractionInput | 200 Receipt |
 | GET | /api/v1/interactions | Active membership or pending founder | — (target, resource, offset) | 200 InteractionView[] |
 | DELETE | /api/v1/interactions/{id} | Active membership or pending founder | — (id) | 200 — |
+| GET | /api/v1/invitations | Active membership or pending founder | — | 200 PendingInvitation |
 | POST | /api/v1/invitations | Active membership or pending founder | Invite | 200 Receipt |
 | DELETE | /api/v1/invitations | Active membership or pending founder | — | 200 — |
 | POST | /api/v1/invitations/accept | Matching verified account | Answer | 200 — |

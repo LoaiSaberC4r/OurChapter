@@ -68,7 +68,7 @@ $rows = foreach ($path in $spec.paths.Keys | Sort-Object) {
         "| $($verb.ToUpperInvariant()) | $path | $access | $body | $status $output |"
     }
 }
-if ($rows.Count -ne 203) {throw "Unexpected v1 operation count $($rows.Count)"}
+if ($rows.Count -ne 204) {throw "Unexpected v1 operation count $($rows.Count)"}
 @("# REST operation inventory", "", "The $($rows.Count) operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.", "", "| Method | Route | Required access | Input | Success |","|---|---|---|---|---|") + $rows |
     Set-Content (Join-Path $directory 'Operations.md') -Encoding utf8
 $target = Join-Path $directory 'openapi-v1.json'

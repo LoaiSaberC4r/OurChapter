@@ -6,6 +6,7 @@ public sealed record Personalize(string Name, Guid Photo, DateOnly? Since = null
 public sealed record Invite(string Email);
 public sealed record Answer(string Token);
 public sealed record SpaceDetails(Guid Id, string Name, Guid PhotoId, DateOnly? Since, string? Story, string? Theme, DateOnly? SpecialDate, bool Active, int Version, Guid[] Partners, DateOnly? Engagement, DateOnly? Wedding, string? Color);
+public sealed record PendingInvitation(bool HasPendingInvitation, string? Email, DateTimeOffset? CreatedAt, DateTimeOffset? ExpiresAt);
 public interface ISecrets { string Issue(); string Hash(string token); string InvitationLink(string token); }
 public interface IAtomic
 {
@@ -42,6 +43,27 @@ public sealed class Couples(IStore db, Actor actor, IAtomic atomic, IEmailOutbox
         space.Edit(data.Version, data.Name, data.Photo, data.Since, data.Story, data.Theme, data.SpecialDate, data.Engagement, data.Wedding, data.Color);
         return new Receipt(space.Id, space.Version);
     }, ct);
+    public async Task<PendingInvitation> PendingInvitation(CancellationToken ct)
+    {
+        var spaceId = actor.Space;
+        var now = clock.GetUtcNow();
+        var row = await (
+            from s in db.Spaces.AsNoTracking()
+            join m in db.Members.AsNoTracking() on s.Id equals m.SpaceId
+            where s.Id == spaceId && !s.Restricted && m.UserId == actor.User
+            select new
+            {
+                s.Active,
+                m.Slot,
+                Pending = db.Invitations.AsNoTracking()
+                    .Where(i => i.SpaceId == s.Id && i.State == "pending" && i.Until > now)
+                    .Select(i => new { i.Email, i.Until })
+                    .FirstOrDefault()
+            }).SingleOrDefaultAsync(ct) ?? throw new Rule("space.required", 403);
+        return !row.Active && row.Slot == 1 && row.Pending is { } pending
+            ? new(true, pending.Email, null, pending.Until)
+            : new(false, null, null, null);
+    }
     public Task<Receipt> Send(Invite? data, CancellationToken ct) => atomic.Run(async () =>
     {
         var space = await Current(ct);

@@ -6,7 +6,7 @@ public sealed record QuickBook(Guid Operation, string Title, Guid[] Memories);
 public sealed record BookEdit(Guid Operation, int Version, Design Design, Guid? LayoutPreview = null);
 public sealed record PageEdit(Guid Operation, int Version, Canvas Page, int Position);
 public sealed record Transition(Guid Operation, int Version, Guid? LayoutPreview = null);
-public sealed record BookInfo(Guid Id, string Title, bool Final, int Version, DateTimeOffset? Created, DateTimeOffset? Updated);
+public sealed record BookInfo(Guid Id, string Title, bool Final, int Version, DateTimeOffset? Created, DateTimeOffset? Updated, Guid? CoverMediaId);
 public sealed record RevisionInfo(int Number, Guid Author, string Action);
 internal sealed record SourceExpectation(Guid Id, int Version);
 public sealed record BookView(Guid Id, int Version, bool Final, Design Design);
@@ -16,8 +16,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
 {
     public IQueryable<Book> Visible() => db.Books.Where(x => x.SpaceId == actor.Space && x.Deleted == null);
     private async Task<Book> Load(Guid id, CancellationToken ct) => Found(await Visible().SingleOrDefaultAsync(x => x.Id == id, ct));
-    public Task<List<BookInfo>> List(bool? draft, int offset, CancellationToken ct) => Visible().Where(x => draft == null || x.Final != draft)
-        .OrderByDescending(x => x.Id).Skip(Math.Max(0, offset)).Take(50).Select(x => new BookInfo(x.Id, x.Title, x.Final, x.Version, x.Created, x.Updated)).ToListAsync(ct);
+    public Task<List<BookInfo>> List(bool? draft, int offset, CancellationToken ct) => db.ListBooks(actor.Space, actor.User, draft, offset, ct);
     public async Task<BookView> Get(Guid id, CancellationToken ct)
     {
         var b = await Load(id, ct);

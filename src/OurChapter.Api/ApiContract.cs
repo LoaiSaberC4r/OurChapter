@@ -23,6 +23,13 @@ internal static class ApiContract
             var metadata = context.Description.ActionDescriptor.EndpointMetadata;
             if (metadata.OfType<IAuthorizeData>().Any() && !metadata.OfType<IAllowAnonymous>().Any())
                 operation.Security = [new OpenApiSecurityRequirement { [new("Bearer", context.Document)] = [] }];
+            if (string.Equals(context.Description.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(context.Description.RelativePath, "api/v1/auth/login", StringComparison.OrdinalIgnoreCase) &&
+                operation.Responses?.TryGetValue("401", out var response) == true &&
+                response is OpenApiResponse unauthorized)
+            {
+                unauthorized.Description = "Authentication failed (code: auth.denied) or a second factor is required after valid primary credentials (code: auth.two_factor_required).";
+            }
             return Task.CompletedTask;
         });
     }
