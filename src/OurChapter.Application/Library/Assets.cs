@@ -8,7 +8,7 @@ public interface IObjects
 }
 public sealed record Upload(string Scope, string Mime, long Size, bool Voice = false, string? Filename = null);
 public sealed record UploadState(Guid Id, long Received, long Size, string State, int Version, Guid? DuplicateOf = null);
-public sealed record AssetInfo(Guid Id, string Scope, string Mime, string Kind, long Size, int Width, int Height, int Version, double? Seconds = null, bool Voice = false, DateTimeOffset? Captured = null);
+public sealed record AssetInfo(Guid Id, string Scope, string Mime, string Kind, long Size, int Width, int Height, int Version, double? Seconds = null, bool Voice = false, DateTimeOffset? Captured = null, DateTimeOffset? Created = null);
 public sealed class StorageLimits
 {
     public int Small { get; init; } = 160;
@@ -122,11 +122,103 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
         }
         finally { if (!saved) storage.Remove(key, "part"); }
     }
-    public Task<List<AssetInfo>> List(int offset, CancellationToken ct) => db.Assets.AsNoTracking()
-        .Where(x => x.Scope != "capsule" && x.Deleted == null && x.State == "ready" &&
-            (x.SpaceId == actor.Tenant && x.SpaceId != null || x.SpaceId == null && x.UserId == actor.User))
-        .OrderByDescending(x => x.Created).ThenBy(x => x.Id).Skip(Math.Max(0, offset)).Take(50)
-        .Select(x => new AssetInfo(x.Id, x.Scope, x.Mime, x.Kind, x.Size, x.Width, x.Height, x.Version, x.Seconds, x.Voice, x.Captured)).ToListAsync(ct);
+    public Task<List<AssetInfo>> List(
+        int offset,
+        CancellationToken ct,
+        int? limit = null,
+        string? kind = null,
+        bool? voice = null,
+        string? scope = null,
+        string? search = null,
+        DateOnly? from = null,
+        DateOnly? until = null,
+        string? sort = null)
+    {
+        var take = limit ?? 50;
+        Require(take is >= 1 and <= 100);
+        Require(kind is null or "" or "photo" or "video" or "audio" or "voice" or "attachment");
+        Require(scope is null or "" or "shared" or "personal" or "staged");
+        Require(from == null || until == null || until >= from);
+
+        var q = db.Assets.AsNoTracking().Where(x => x.Scope != "capsule" && x.Deleted == null && x.State == "ready");
+        q = scope switch
+        {
+            "shared" => q.Where(x => x.Scope == "shared" && x.SpaceId == actor.Tenant && x.SpaceId != null),
+            "personal" or "staged" => q.Where(x => x.Scope == scope && x.SpaceId == null && x.UserId == actor.User),
+            _ => q.Where(x => x.SpaceId == actor.Tenant && x.SpaceId != null || x.SpaceId == null && x.UserId == actor.User)
+        };
+
+        if (!string.IsNullOrEmpty(kind))
+        {
+            q = kind == "voice"
+                ? q.Where(x => x.Kind == "audio" && x.Voice)
+                : q.Where(x => x.Kind == kind);
+        }
+        if (voice.HasValue) q = q.Where(x => x.Voice == voice.Value);
+
+        if (from.HasValue)
+        {
+            var start = new DateTimeOffset(from.Value.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+            q = q.Where(x => (x.Captured ?? x.Created) >= start);
+        }
+        if (until.HasValue)
+        {
+            var end = new DateTimeOffset(until.Value.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+            q = q.Where(x => (x.Captured ?? x.Created) < end);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            Require(term.Length <= 200);
+            var key = SearchText.Key(term);
+            var lower = term.ToLowerInvariant();
+            var aliasKind = lower switch
+            {
+                "photo" or "photos" or "image" or "images" or "picture" or "صورة" or "صوره" or "صور" => "photo",
+                "video" or "videos" or "فيديو" or "فيديوهات" => "video",
+                "audio" or "sound" or "music" or "صوت" or "صوتيات" => "audio",
+                "attachment" or "attachments" or "file" or "files" or "document" or "مرفق" or "مرفقات" or "ملف" => "attachment",
+                _ => (string?)null
+            };
+            var aliasVoice = lower is "voice" or "recording" or "voice note" or "memo" or "تسجيل" or "تسجيل صوتي" or "صوتي";
+            var aliasMime = lower switch
+            {
+                "jpg" => "image/jpeg",
+                "mp3" => "audio/mpeg",
+                "mov" => "video/quicktime",
+                "m4a" => "audio/mp4",
+                "txt" or "text" => "text/plain",
+                "doc" or "docx" or "word" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                _ => (string?)null
+            };
+            q = q.Where(x =>
+                x.Mime.Contains(term) ||
+                x.Kind.Contains(term) ||
+                (key.Length > 0 && EF.Property<string>(x, "MediaKey").Contains(key)) ||
+                (aliasKind != null && x.Kind == aliasKind) ||
+                (aliasVoice && x.Voice) ||
+                (aliasMime != null && x.Mime == aliasMime) ||
+                (x.Metadata != null && x.Metadata.Contains(term)) ||
+                x.Id.ToString().Contains(lower));
+        }
+
+        var ordered = sort switch
+        {
+            null or "" or "newest" => q.OrderByDescending(x => x.Created).ThenBy(x => x.Id),
+            "oldest" => q.OrderBy(x => x.Created).ThenBy(x => x.Id),
+            "captured-desc" => q.OrderByDescending(x => x.Captured ?? x.Created).ThenBy(x => x.Id),
+            "captured-asc" => q.OrderBy(x => x.Captured ?? x.Created).ThenBy(x => x.Id),
+            "size-desc" => q.OrderByDescending(x => x.Size).ThenBy(x => x.Id),
+            "size-asc" => q.OrderBy(x => x.Size).ThenBy(x => x.Id),
+            "duration-desc" => q.OrderByDescending(x => x.Seconds ?? -1d).ThenBy(x => x.Id),
+            _ => throw new Rule("sort.invalid")
+        };
+
+        return ordered.Skip(Math.Max(0, offset)).Take(take)
+            .Select(x => new AssetInfo(x.Id, x.Scope, x.Mime, x.Kind, x.Size, x.Width, x.Height, x.Version, x.Seconds, x.Voice, x.Captured, x.Created))
+            .ToListAsync(ct);
+    }
     public async Task<Download> Read(Guid id, bool preview, bool original, CancellationToken ct, bool playback = false, string? size = null)
     {
         var asset = Found(await db.Assets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Scope != "capsule" &&

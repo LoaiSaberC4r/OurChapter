@@ -3,14 +3,36 @@ using OurChapter.Application.Publishing;
 namespace OurChapter.Application.Governance;
 
 public sealed record RemovalInput(string Kind, Guid Target, int Version, Guid? Replacement = null);
-public sealed record DeletedItem(Guid Id, Guid Target, string Kind, string State, DateTimeOffset Due, int Version);
+public sealed record DeletedItem(Guid Id, Guid Target, string Kind, string State, DateTimeOffset Due, int Version, Guid? ProposedBy = null, Guid? Requester = null, string? Mime = null, string? MediaKind = null, long? Size = null, bool? Voice = null);
 public sealed record Dependencies(bool CouplePhoto, Guid[] Memories, Guid[] Categories, Guid[] Books);
 public sealed record PrivacyInput(string Kind, Guid Target, int? WithdrawUploadVersion = null);
 public sealed record PrivacyResult(Guid Id, DateTimeOffset At, string State);
 public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvider time) : ISlice
 {
-    public Task<List<DeletedItem>> Deleted(int offset, CancellationToken ct) => db.Deletions.Where(x => x.SpaceId == actor.Space && !x.Closed)
-        .OrderBy(x => x.Due).Skip(Math.Max(offset, 0)).Take(50).Select(x => new DeletedItem(x.Id, x.Target, x.Kind, x.State, x.Due, x.Version)).ToListAsync(ct);
+    public Task<List<DeletedItem>> Deleted(int offset, CancellationToken ct, string? kind = null)
+    {
+        Require(kind is null or "" or "media" or "memory" or "category" or "book" or "space");
+        return (
+            from d in db.Deletions.AsNoTracking()
+            where d.SpaceId == actor.Space && !d.Closed && (string.IsNullOrEmpty(kind) || d.Kind == kind)
+            join a in db.Assets.AsNoTracking() on d.Target equals a.Id into assets
+            from asset in assets.Where(x => d.Kind == "media" && x.SpaceId == actor.Space).DefaultIfEmpty()
+            orderby d.Due, d.Id
+            select new DeletedItem(
+                d.Id,
+                d.Target,
+                d.Kind,
+                d.State,
+                d.Due,
+                d.Version,
+                d.ProposedBy,
+                d.Requester,
+                asset == null ? null : asset.Mime,
+                asset == null ? null : asset.Kind,
+                asset == null ? null : (long?)asset.Size,
+                asset == null ? null : (bool?)asset.Voice)
+        ).Skip(Math.Max(offset, 0)).Take(50).ToListAsync(ct);
+    }
 
     public Task<Receipt> Delete(RemovalInput data, CancellationToken ct) => atomic.Run(() => DeleteCore(data, ct), ct);
     internal async Task<Receipt> DeleteCore(RemovalInput data, CancellationToken ct)
