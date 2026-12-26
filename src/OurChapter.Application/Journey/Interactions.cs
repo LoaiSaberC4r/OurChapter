@@ -2,8 +2,9 @@ using OurChapter.Application.Publishing;
 using OurChapter.Application.Books;
 namespace OurChapter.Application.Journey;
 
-public sealed record InteractionInput(string Resource, Guid Target, string Kind, string? Body = null, Guid? Parent = null);
-public sealed record InteractionView(Guid Id, Guid UserId, string Kind, string? Body, Guid? Parent, DateTimeOffset At);
+public sealed record InteractionInput(string Resource, Guid Target, string Kind, string? Body = null, Guid? Parent = null, int? Version = null);
+public sealed record CommentEdit(int Version, string Body);
+public sealed record InteractionView(Guid Id, Guid UserId, string Kind, string? Body, Guid? Parent, DateTimeOffset At, int Version, DateTimeOffset? Edited, string? Author);
 public sealed record NoticeView(Guid Id, Guid Source, string Message, bool Read, DateTimeOffset At, string Kind, Guid? Resource);
 public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRealtime realtime, Library.IAtomic atomic) : ISlice
 {
@@ -17,9 +18,26 @@ public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRe
         {
             await Check(data.Target, data.Resource, ct);
             Require(data.Kind is "comment" or "reaction" or "favorite" or "shared-favorite");
-            Require(data.Parent == null || await db.Interactions.AnyAsync(x => x.Id == data.Parent && x.Kind == "comment" && x.SpaceId == actor.Space &&
+            Require(data.Parent == null || data.Kind == "comment" && await db.Interactions.AnyAsync(x => x.Id == data.Parent && x.Body != null && x.Kind == "comment" && x.SpaceId == actor.Space &&
                 x.Target == data.Target && x.Resource == data.Resource, ct), "parent.invalid");
             var value = data.Kind switch { "comment" => Text(data.Body, 4000), "reaction" => Text(data.Body, 32), _ => null };
+            if (data.Kind != "comment")
+            {
+                if (data.Kind == "reaction")
+                    Require(value is "❤️" or "😍" or "😂" or "🥹" or "👏" or "👍" or "😮" or "💕", "reaction.invalid");
+                var existing = await db.Interactions.SingleOrDefaultAsync(i => i.SpaceId == actor.Space && i.Target == data.Target &&
+                    i.Resource == data.Resource && i.Kind == data.Kind && (data.Kind == "shared-favorite" || i.UserId == actor.User), ct);
+                if (existing != null)
+                {
+                    if (data.Kind == "reaction" && existing.Body != value)
+                    {
+                        existing.Amend(data.Version ?? 0, value, clock.GetUtcNow());
+                        await Activity.Partner(db, actor, "reaction", data.Target, clock.GetUtcNow(), ct);
+                    }
+                    return new Receipt(existing.Id, existing.Version);
+                }
+                Require(data.Version == null, "conflict", 409);
+            }
             var row = new Interaction
             {
                 SpaceId = actor.Space,
@@ -40,31 +58,53 @@ public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRe
                 foreach (var partner in partners)
                     db.Jobs.Add(new Job { Kind = "comment", Target = row.Id, SpaceId = actor.Space, UserId = partner, Due = clock.GetUtcNow() });
             }
-            return row.Id;
+            return new Receipt(row.Id, row.Version);
         }, ct);
         if (data.Kind != "favorite") await realtime.Publish(new(actor.Space, data.Target, 1, data.Kind), ct);
-        return new(created);
+        return created;
     }
     public async Task<List<InteractionView>> List(Guid target, string resource, int offset, CancellationToken ct)
     {
         await Check(target, resource, ct);
-        return await db.Interactions.Where(x => x.SpaceId == actor.Space && x.Target == target && x.Resource == resource &&
+        var rows = await db.Interactions.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Target == target && x.Resource == resource &&
             (x.Kind != "favorite" || x.UserId == actor.User)).OrderByDescending(x => x.At).ThenBy(x => x.Id)
-            .Skip(Math.Max(offset, 0)).Take(50).Select(x => new InteractionView(x.Id, x.UserId, x.Kind, x.Body, x.Parent, x.At)).ToListAsync(ct);
+            .Skip(Math.Max(offset, 0)).Take(50).ToListAsync(ct);
+        var names = await db.MemberDisplayNames(actor.Space, rows.Select(x => x.UserId).Distinct().ToArray(), ct);
+        return rows.Select(x => new InteractionView(x.Id, x.UserId, x.Kind, x.Body, x.Parent, x.At, x.Version, x.Edited,
+            names.GetValueOrDefault(x.UserId))).ToList();
     }
-    public Task Remove(Guid id, CancellationToken ct) => atomic.Run(async () =>
+    public async Task<Receipt> Edit(Guid id, CommentEdit input, CancellationToken ct)
     {
-        var item = Found(await db.Interactions.SingleOrDefaultAsync(x => x.SpaceId == actor.Space && x.Id == id &&
-            (x.UserId == actor.User || x.Kind == "shared-favorite"), ct));
-        await Check(item.Target, item.Resource, ct);
-        Require(!await db.Interactions.AnyAsync(x => x.Parent == id, ct), "dependency", 409);
-        db.Interactions.Remove(item);
-        return true;
-    }, ct);
+        var item = await atomic.Run(async () =>
+        {
+            var row = Found(await db.Interactions.SingleOrDefaultAsync(x => x.SpaceId == actor.Space &&
+                x.Id == id && x.Kind == "comment" && x.UserId == actor.User, ct));
+            await Check(row.Target, row.Resource, ct);
+            row.Amend(input.Version, Text(input.Body, 4000), clock.GetUtcNow());
+            return row;
+        }, ct);
+        await realtime.Publish(new(actor.Space, item.Target, 1, item.Kind), ct);
+        return new(item.Id, item.Version);
+    }
+    public async Task Remove(Guid id, int? version, CancellationToken ct)
+    {
+        var item = await atomic.Run(async () =>
+        {
+            var row = Found(await db.Interactions.SingleOrDefaultAsync(x => x.SpaceId == actor.Space && x.Id == id &&
+                (x.UserId == actor.User || x.Kind == "shared-favorite"), ct));
+            await Check(row.Target, row.Resource, ct);
+            if (version.HasValue) row.Expect(version.Value);
+            if (row.Kind == "comment" && await db.Interactions.AnyAsync(x => x.SpaceId == actor.Space && x.Parent == id, ct))
+                row.Amend(row.Version, null, clock.GetUtcNow());
+            else db.Interactions.Remove(row);
+            return row;
+        }, ct);
+        if (item.Kind != "favorite") await realtime.Publish(new(actor.Space, item.Target, 1, item.Kind), ct);
+    }
     public async Task<List<NoticeView>> Inbox(bool unread, int offset, CancellationToken ct)
     {
         var list = await Mine.Where(x => !unread || !x.Read)
-            .OrderByDescending(x => x.At).Skip(Math.Max(offset, 0)).Take(50).ToListAsync(ct);
+            .OrderByDescending(x => x.At).ThenByDescending(x => x.Id).Skip(Math.Max(offset, 0)).Take(50).ToListAsync(ct);
         return list.Select(x => new NoticeView(x.Id, x.Source, Messages.Describe(x.Kind, actor.Language), x.Read, x.At, x.Kind, x.Resource)).ToList();
     }
     internal IQueryable<Notice> Mine => db.Notices.Where(x => x.UserId == actor.User && (x.SpaceId == actor.Tenant || x.SpaceId == Guid.Empty) &&

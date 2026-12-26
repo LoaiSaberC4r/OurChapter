@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 206 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 209 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -101,7 +101,7 @@ The 206 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/books/playback | Account | — | 200 AnonymousTypeOfMediaRightsAndbooleanAndbooleanAndbooleanAndbooleanAndAnonymousTypeOfintAndintAndintAndbooleanAndString[]AndstringAndstringAndString[] |
 | POST | /api/v1/books/quick | Active membership or pending founder | QuickBook | 200 Receipt |
 | POST | /api/v1/capsules | Member and capsule policy | DraftCapsule | 200 Receipt |
-| GET | /api/v1/capsules | Member and capsule policy | — | 200 CapsuleView[] |
+| GET | /api/v1/capsules | Member and capsule policy | — (offset) | 200 CapsuleView[] |
 | PUT | /api/v1/capsules/{id} | Member and capsule policy | DraftCapsule (id) | 200 Receipt |
 | GET | /api/v1/capsules/{id}/contents | Member and capsule policy | — (id) | 200 Payload |
 | GET | /api/v1/capsules/{id}/media/{file} | Member and capsule policy | — (id, file) | 200/206 stream |
@@ -139,7 +139,8 @@ The 206 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/imports/reversals/{id}/items | Requester and active membership | — (id, offset) | 200 ItemResult[] |
 | POST | /api/v1/interactions | Active membership or pending founder | InteractionInput | 200 Receipt |
 | GET | /api/v1/interactions | Active membership or pending founder | — (target, resource, offset) | 200 InteractionView[] |
-| DELETE | /api/v1/interactions/{id} | Active membership or pending founder | — (id) | 200 — |
+| PUT | /api/v1/interactions/{id} | Active membership or pending founder | CommentEdit (id) | 200 Receipt |
+| DELETE | /api/v1/interactions/{id} | Active membership or pending founder | — (id, version) | 200 — |
 | GET | /api/v1/invitations | Active membership or pending founder | — | 200 PendingInvitation |
 | POST | /api/v1/invitations | Active membership or pending founder | Invite | 200 Receipt |
 | DELETE | /api/v1/invitations | Active membership or pending founder | — | 200 — |
@@ -148,6 +149,7 @@ The 206 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/invitations/resend | Active membership or pending founder | — | 200 Receipt |
 | GET | /api/v1/journey | Active membership or pending founder | — | 200 JourneyStats |
 | GET | /api/v1/journey/{mode} | Active membership or pending founder | — (mode, year, location, offset) | 200 MemoryCard[] |
+| GET | /api/v1/journey/places | Active membership or pending founder | — (search, offset, pins) | 200 Place[] |
 | GET | /api/v1/journey/review/{year} | Active membership or pending founder | — (year, offset) | 200 YearReview |
 | GET | /api/v1/locale | Account | — | 200 AnonymousTypeOfstringAndstringAndstringAndstringAndDateTimeOffsetAndstringAndstring |
 | GET | /api/v1/media | Owner or authorized member | — (offset, limit, kind, voice, scope, search, from, until, sort) | 200 AssetInfo[] |
@@ -180,6 +182,7 @@ The 206 operations below are generated from the test host. Parameter names appea
 | DELETE | /api/v1/notifications/{id} | Account | — (id) | 200 integer or string |
 | POST | /api/v1/notifications/{id}/read | Account | — (id) | 200 — |
 | GET | /api/v1/notifications/{id}/target | Recipient and current target access | — (id) | 200 NoticeTarget |
+| GET | /api/v1/notifications/push | Account | — | 200 PushConfiguration |
 | POST | /api/v1/notifications/push | Account | Subscribe | 200 Receipt |
 | DELETE | /api/v1/notifications/push/{id} | Account | — (id) | 200 — |
 | POST | /api/v1/notifications/read-all | Account | — | 200 integer or string |

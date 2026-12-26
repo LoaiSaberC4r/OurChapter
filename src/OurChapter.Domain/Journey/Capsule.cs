@@ -57,7 +57,7 @@ public sealed class Notice : Entity
     public bool Read { get; private set; }
     public void Acknowledge() => Read = true;
 }
-public sealed class Interaction : Entity, ITenant
+public sealed class Interaction : Versioned, ITenant
 {
     public Guid SpaceId { get; init; }
     public Guid UserId { get; init; }
@@ -66,6 +66,16 @@ public sealed class Interaction : Entity, ITenant
     public required string Kind { get; init; }
     public Guid? Parent { get; init; }
     public Guid? Owner { get; init; }
-    public string? Body { get; init; }
+    private string? body;
+    public string? Body { get => body; init => body = value; }
+    public DateTimeOffset? Edited { get; private set; }
+
+    public void Amend(int version, string? text, DateTimeOffset now)
+    {
+        Rule.Require(Kind is "comment" or "reaction" && Body != null, "missing", 404);
+        Advance(version);
+        body = text;
+        Edited = now;
+    }
     public DateTimeOffset At { get; init; }
 }

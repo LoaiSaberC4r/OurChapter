@@ -41,7 +41,7 @@ public sealed class NotificationLinks(IStore db, Interactions inbox, Actor actor
                     !d.Closed && d.State == "pending" && d.ProposedBy != actor.User && d.Due > now, ct), "missing", 404);
                 return new("approval", target);
             case "comment":
-                var comment = Found(await db.Interactions.AsNoTracking().SingleOrDefaultAsync(i => i.Id == target &&
+                var comment = Found(await db.Interactions.AsNoTracking().SingleOrDefaultAsync(i => i.Id == target && i.Body != null &&
                     i.SpaceId == actor.Space && i.Kind == "comment", ct));
                 Require(await Publisher.Available(db, actor.Space, comment.Resource, comment.Target, ct), "missing", 404);
                 return new(comment.Resource, comment.Target);

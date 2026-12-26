@@ -10,14 +10,20 @@ public sealed partial class Flows
 {
     private static async Task CheckCategories(HttpClient alice, HttpClient bob, Guid photo)
     {
-        var original = (await alice.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.First(x => x.IsDefault);
+        var defaults = (await alice.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.Where(x => x.IsDefault).ToList();
+        Assert.Single(defaults, x => SearchText.Key(x.Name) == SearchText.Key("Test"));
+        var original = defaults.First();
         Assert.NotEmpty(await alice.GetByteArrayAsync(original.Representative, Ct));
         var url = Api + "categories/" + original.Id;
         var change = new CategoryInput("New", photo, 3, true, original.Version, "star", "#445566", "custom");
         (await bob.PutAsJsonAsync(url, change, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await alice.PostAsync(url + "/reset?version=" + original.Version, null, Ct)).StatusCode);
         (await alice.PostAsync(url + "/reset?version=" + (original.Version + 1), null, Ct)).EnsureSuccessStatusCode();
         var reset = (await alice.GetFromJsonAsync<CategoryView[]>(Api + "categories", Ct))!.Single(x => x.Id == original.Id);
         Assert.Equal(original with { Version = reset.Version }, reset);
+        Assert.Equal(original.Version + 2, reset.Version);
+        Assert.Equal(HttpStatusCode.Conflict, (await bob.PostAsJsonAsync(Api + "categories", new CategoryInput("  TEST ", null, 1), Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await bob.PostAsJsonAsync(Api + "categories", new CategoryInput("اختبار", null, 1), Ct)).StatusCode);
         var custom = await Create(bob, "categories", new CategoryInput("private", photo, 2));
         var content = new MemoryContent("Trip", new(2020, 2, 29), [photo], [custom.Id], Tags: ["city"]);
         var memory = await Create(bob, "memories", content);

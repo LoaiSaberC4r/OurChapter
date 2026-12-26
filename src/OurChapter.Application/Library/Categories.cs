@@ -10,6 +10,22 @@ public sealed record CategoryImpact(Guid Id, int AffectedMemories, int Exclusive
 public sealed class Categories(Actor actor, IStore db, IAtomic atomic) : ISlice
 {
     private const string Fallback = "/api/v1/categories/default-image";
+    // The global catalogue can contain overlapping translations. Provision one
+    // deterministic default per name, using the same keys as edits and resets.
+    internal static IEnumerable<Category> Defaults(Guid space, IEnumerable<CatalogItem> published)
+    {
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var position = 0;
+        foreach (var item in published)
+        {
+            var english = SearchText.Key(item.English);
+            var arabic = SearchText.Key(item.Arabic);
+            if (used.Contains(english) || used.Contains(arabic)) continue;
+            used.Add(english);
+            used.Add(arabic);
+            yield return Category.Copy(space, item, position++);
+        }
+    }
     public async Task<List<CategoryView>> List(CancellationToken ct)
     {
         if (!await db.Categories.AsNoTracking().AnyAsync(x => x.SpaceId == actor.Space, ct))
@@ -21,7 +37,7 @@ public sealed class Categories(Actor actor, IStore db, IAtomic atomic) : ISlice
                 await atomic.Run(async () =>
                 {
                     if (!await db.Categories.AnyAsync(x => x.SpaceId == actor.Space, ct))
-                        db.Categories.AddRange(defaults.Select((c, i) => Category.Copy(actor.Space, c, i)));
+                        db.Categories.AddRange(Defaults(actor.Space, defaults));
                     return true;
                 }, ct);
             }
@@ -47,7 +63,7 @@ public sealed class Categories(Actor actor, IStore db, IAtomic atomic) : ISlice
     }
     private async Task<Category> Find(Guid id, CancellationToken ct) => Found(await db.Categories.SingleOrDefaultAsync(x =>
         x.SpaceId == actor.Space && x.Id == id && x.Deleted == null, ct));
-    private async Task EnsureUniqueName(Guid? excludeId, string? english, string? arabic, CancellationToken ct)
+    internal async Task EnsureUniqueName(Guid? excludeId, string? english, string? arabic, CancellationToken ct)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(english)) keys.Add(SearchText.Key(english));

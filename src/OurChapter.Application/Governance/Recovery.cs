@@ -3,7 +3,7 @@ using OurChapter.Application.Publishing;
 namespace OurChapter.Application.Governance;
 
 public sealed record RemovalInput(string Kind, Guid Target, int Version, Guid? Replacement = null);
-public sealed record DeletedItem(Guid Id, Guid Target, string Kind, string State, DateTimeOffset Due, int Version, Guid? ProposedBy = null, Guid? Requester = null, string? Mime = null, string? MediaKind = null, long? Size = null, bool? Voice = null, string? Title = null, DateOnly? MemoryDate = null);
+public sealed record DeletedItem(Guid Id, Guid Target, string Kind, string State, DateTimeOffset Due, int Version, Guid? ProposedBy = null, Guid? Requester = null, string? Mime = null, string? MediaKind = null, long? Size = null, bool? Voice = null, string? Title = null, DateOnly? MemoryDate = null, int? TargetVersion = null);
 public sealed record Dependencies(bool CouplePhoto, Guid[] Memories, Guid[] Categories, Guid[] Books);
 public sealed record PrivacyInput(string Kind, Guid Target, int? WithdrawUploadVersion = null);
 public sealed record PrivacyResult(Guid Id, DateTimeOffset At, string State);
@@ -34,7 +34,7 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
             ? []
             : await db.Memories.AsNoTracking()
                 .Where(x => x.SpaceId == actor.Space && memoryIds.Contains(x.Id))
-                .Select(x => new { x.Id, x.Title, x.Date })
+                .Select(x => new { x.Id, x.Title, x.Date, x.Version })
                 .ToDictionaryAsync(x => x.Id, ct);
         var isArabic = actor.Language == "ar";
         var categories = categoryIds.Length == 0
@@ -72,7 +72,7 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
                 asset?.Size,
                 asset?.Voice,
                 title,
-                memory?.Date);
+                memory?.Date, memory?.Version);
         }).ToList();
     }
 
@@ -163,6 +163,19 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
                     Recoverable x = row.Kind == "category" ? await db.Categories.SingleAsync(x => x.SpaceId == actor.Space && x.Id == row.Target, ct) :
                         row.Kind == "memory" ? await db.Memories.SingleAsync(x => x.SpaceId == actor.Space && x.Id == row.Target, ct) :
                         await db.Books.SingleAsync(x => x.SpaceId == actor.Space && x.Id == row.Target, ct);
+                    if (x is Memory memory)
+                    {
+                        Require(await db.Memories.AnyAsync(m => m.Id == memory.Id && m.SpaceId == actor.Space &&
+                            m.Categories.Any() && m.Categories.All(link => db.Categories.Any(c =>
+                                c.SpaceId == actor.Space && c.Id == link.CategoryId && c.Deleted == null)), ct), "categories.invalid", 409);
+                        var photos = await db.Memories.Where(m => m.Id == memory.Id && m.SpaceId == actor.Space)
+                            .SelectMany(m => m.Photos).Select(p => p.AssetId).ToArrayAsync(ct);
+                        Require(photos.Contains(memory.Primary), "primary.invalid", 409);
+                        await Assets.RequireReady(db, actor.Space, photos, "photo", ct);
+                        await Assets.RequireReady(db, actor.Space, memory.Extras, null, ct);
+                    }
+                    if (x is Category category) await new Categories(actor, db, atomic)
+                        .EnsureUniqueName(category.Id, category.Name, category.Arabic, ct);
                     x.Restore(x.Version, now);
                 }
                 break;

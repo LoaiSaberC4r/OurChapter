@@ -15,9 +15,10 @@ public sealed partial class OurChapterDbContext
         b.Entity<Notice>().ToTable("Notices", "notifications").HasIndex(x => new { x.UserId, x.Source, x.Kind }).IsUnique();
         b.Entity<Notice>().HasIndex(x => new { x.UserId, x.At });
         b.Entity<Interaction>().ToTable("Interactions", "collaboration").HasQueryFilter("ActorVisibility", x => x.SpaceId == Tenant);
+        b.Entity<Interaction>().Property(x => x.Version).IsConcurrencyToken().HasDefaultValue(1);
         b.Entity<Interaction>().Property(x => x.Kind).HasMaxLength(32);
         b.Entity<Interaction>().HasIndex(x => new { x.SpaceId, x.Target, x.Kind, x.Owner }).IsUnique()
-            .HasFilter("[Kind] IN ('favorite','shared-favorite')");
+            .HasFilter("[Kind] IN ('favorite','shared-favorite','reaction')");
         b.Entity<Interaction>().HasIndex(x => new { x.SpaceId, x.Target, x.At });
     }
 }
