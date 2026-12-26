@@ -2,6 +2,9 @@ using OurChapter.Application.Library;
 namespace OurChapter.Application.Journey;
 
 public sealed record YearReview(int Year, int Total, Dictionary<int, int> ByMonth, Page<MemoryCard> Memories);
+public sealed record PlaceSearch(string? Search, bool Pins, int Offset = 0);
+public sealed record PinSearch(Guid Example, string? Search = null, int Offset = 0);
+public sealed record PinPage(List<MemoryCard> Items, int Total);
 public sealed record Place(string? Name, double? Latitude, double? Longitude, int Count, Guid Example);
 public sealed record JourneyStats(int? Days, int Memories, int Photos, int Books, int Locations, Dictionary<int, int> ByYear, int SpecialDates);
 public sealed class Journey(IJourneyReadModel db, Actor actor, TimeProvider time) : ISlice
@@ -18,11 +21,37 @@ public sealed class Journey(IJourneyReadModel db, Actor actor, TimeProvider time
             await Memories.Where(x => x.Location != null && x.Location != "").Select(x => x.Location).Distinct().CountAsync(ct), years,
             new[] { space.Since, space.SpecialDate, space.Engagement, space.Wedding }.Count(x => x != null));
     }
+    private IQueryable<Memory> Locations(string? search, bool pins)
+    {
+        Require(search?.Length is null or <= 1024);
+        var query = Memories.Where(x => pins ? x.Latitude != null && x.Longitude != null : x.Location != null && x.Location != "");
+        if (!string.IsNullOrWhiteSpace(search)) query = query.Where(x => x.Location != null && x.Location.Contains(search.Trim()));
+        return query;
+    }
+
+    public async Task<PinPage> Pin(PinSearch request, CancellationToken ct)
+    {
+        Require(request.Offset >= 0);
+        var query = Locations(request.Search, true);
+        // Compare the stored coordinates in SQL, without a round trip through JS.
+        var group = query.Where(x => query.Any(anchor => anchor.Id == request.Example &&
+            anchor.Latitude == x.Latitude && anchor.Longitude == x.Longitude));
+        var total = await group.CountAsync(ct);
+        var items = await group.OrderByDescending(x => x.Date).ThenBy(x => x.Id).Skip(request.Offset).Take(50)
+            .Select(x => new MemoryCard(x.Id, x.Title, x.Date, x.Primary, x.Location, x.Version, null, null, null, null, null, x.Latitude, x.Longitude)).ToListAsync(ct);
+        return new(items, total);
+    }
+
     public async Task<List<Place>> Places(string? search, int offset, bool pins, CancellationToken ct)
     {
         Require(offset >= 0);
-        var query = Memories.Where(x => pins ? x.Latitude != null : x.Location != null && x.Location != "");
-        if (!string.IsNullOrWhiteSpace(search)) query = query.Where(x => x.Location != null && x.Location.Contains(search.Trim()));
+        var query = Locations(search, pins);
+        if (pins)
+            return await query.GroupBy(x => new { x.Latitude, x.Longitude })
+                .OrderBy(g => g.Key.Latitude).ThenBy(g => g.Key.Longitude)
+                .Select(g => new Place(g.Min(x => x.Location), g.Key.Latitude, g.Key.Longitude, g.Count(),
+                    g.OrderByDescending(x => x.Date).ThenBy(x => x.Id).Select(x => x.Id).First()))
+                .Skip(offset).Take(50).ToListAsync(ct);
         return await query.GroupBy(x => new { x.Location, Latitude = pins ? x.Latitude : null, Longitude = pins ? x.Longitude : null })
             .OrderBy(g => g.Key.Location).ThenBy(g => g.Key.Latitude).ThenBy(g => g.Key.Longitude)
             .Select(g => new Place(g.Key.Location, g.Key.Latitude, g.Key.Longitude, g.Count(),

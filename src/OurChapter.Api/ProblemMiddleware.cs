@@ -14,8 +14,29 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
         ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
         ctx.Response.Headers.CacheControl = "private,no-store";
         try { await next(ctx); }
-        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested) { ctx.Abort(); }
-        catch (Exception ex) when (!ctx.Response.HasStarted)
+        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+        {
+            ctx.Abort();
+            return;
+        }
+        // SqlClient may surface attention (0) or a server-aborted batch (3980),
+        // sometimes wrapped by EF. Never apply this to a live caller or timeout (-2).
+        catch (Exception ex) when (ctx.RequestAborted.IsCancellationRequested &&
+            HttpMethods.IsGet(ctx.Request.Method) && ex is SqlException or InvalidOperationException &&
+            ex.GetBaseException() is SqlException sql &&
+            sql is { Number: 0, State: 0, Class: 11 } or { Number: 3980, State: 1, Class: 16 })
+        {
+            log.LogInformation("Interrupted SQL read {ExceptionType} {Correlation} started={Started} sql={SqlNumber}",
+                ex.GetType().Name, ctx.TraceIdentifier, ctx.Response.HasStarted, sql.Number);
+            ctx.Abort();
+            return;
+        }
+        catch (Exception ex) when (ctx.Response.HasStarted)
+        {
+            Failure(ctx, ex);
+            throw;
+        }
+        catch (Exception ex)
         {
             var (status, code) = ex switch
             {
@@ -28,11 +49,24 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
                 Exception e when e.GetBaseException() is SqlException { Number: 1205 } => (409, "conflict"),
                 _ => (500, "internal")
             };
-            if (status == 500) log.LogError("Failure {ExceptionType} {Correlation}", ex.GetType().Name, ctx.TraceIdentifier);
+            if (status == 500) Failure(ctx, ex);
+            if (ctx.RequestAborted.IsCancellationRequested)
+            {
+                ctx.Abort();
+                return;
+            }
             await Write(ctx, status, code, ex as FluentValidation.ValidationException);
         }
         log.LogInformation("{Method} {Endpoint} {Status} {Correlation}", ctx.Request.Method, ctx.GetEndpoint()?.DisplayName, ctx.Response.StatusCode, ctx.TraceIdentifier);
     }
+    private void Failure(HttpContext ctx, Exception error)
+    {
+        var cause = error.GetBaseException();
+        log.LogError("Failure {ExceptionType} {Correlation} cause={Cause} source={Source} aborted={Aborted} started={Started} sql={SqlNumber}",
+            error.GetType().Name, ctx.TraceIdentifier, cause.GetType().Name, cause.TargetSite?.DeclaringType?.Name,
+            ctx.RequestAborted.IsCancellationRequested, ctx.Response.HasStarted, (cause as SqlException)?.Number);
+    }
+
     public static Task Write(HttpContext ctx, int status, string code, FluentValidation.ValidationException? validation = null)
     {
         var ar = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar";

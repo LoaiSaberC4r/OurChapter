@@ -32,21 +32,26 @@ if (-not (Test-Path (Join-Path $browserOut "index.html"))) {
 }
 
 Write-Host "2/5 Publishing OurChapter.Api (framework-dependent .NET 10 for Windows IIS)..." -ForegroundColor Cyan
-if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
-New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+if (Test-Path -LiteralPath $publishDir) {
+    if (Get-ChildItem -LiteralPath $publishDir -Force | Select-Object -First 1) {
+        throw "Choose a clean, empty staging directory. Existing releases are never deleted."
+    }
+} else { New-Item -ItemType Directory -Path $publishDir | Out-Null }
 
 Push-Location $backendRoot
 try {
     dotnet publish src/OurChapter.Api/OurChapter.Api.csproj `
         -c Release `
         -r win-x64 `
-        --self-contained false `
+        --self-contained false -p:DebugType=None -p:DebugSymbols=false `
         -o $publishDir
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed." }
 
     Write-Host "3/5 Staging Angular SPA assets into wwwroot and copying IIS web.config..." -ForegroundColor Cyan
     $wwwroot = Join-Path $publishDir "wwwroot"
-    if (Test-Path $wwwroot) { Remove-Item -Recurse -Force $wwwroot }
+    if ((Test-Path -LiteralPath $wwwroot) -and (Get-ChildItem -LiteralPath $wwwroot -Force | Select-Object -First 1)) {
+        throw "Unexpected server static assets before Angular staging."
+    }
     New-Item -ItemType Directory -Path $wwwroot -Force | Out-Null
     Copy-Item -Path (Join-Path $browserOut "*") -Destination $wwwroot -Recurse -Force
     Copy-Item -Path (Join-Path $backendRoot "deploy/monsterasp/web.config") -Destination (Join-Path $publishDir "web.config") -Force
@@ -78,12 +83,16 @@ try {
         }
     }
     $testArtifacts = Get-ChildItem -Path $publishDir -Recurse -File | Where-Object {
-        $_.Name -match '\.map$' -or (
+        $_.Name -match '\.(map|pdb|dmp|nettrace|gcdump|har|trx|log|pfx|pem|key|sql|bak|tmp|render|original|pdf|heic|mp4|wav)$|^\.env($|\.)|^secrets\.json$|^appsettings\.(Development|Production)' -or (
             $_.FullName -notlike "*\.playwright\*" -and $_.Name -match 'Tests\.dll$|xunit|\.spec\.'
         )
     }
     if ($testArtifacts) {
         throw "Unexpected test or source-map artifacts in publish output: $($testArtifacts.Name -join ', ')"
+    }
+    $worker = Join-Path $wwwroot "push-worker.js"
+    if (!(Test-Path -LiteralPath $worker) -or (Get-Content -LiteralPath $worker -Raw) -match "caches\.|addEventListener\(['`"]fetch") {
+        throw "Push worker missing or unexpectedly intercepting requests."
     }
     [xml]$webConfigXml = Get-Content -LiteralPath (Join-Path $publishDir "web.config") -Raw
     if ($webConfigXml.SelectNodes("//webSockets").Count -gt 0) {

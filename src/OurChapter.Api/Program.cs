@@ -150,6 +150,7 @@ if (spaEnabled)
         {
             var reqPath = ctx.Context.Request.Path.Value ?? "";
             if (reqPath.Equals("/index.html", StringComparison.OrdinalIgnoreCase) ||
+                reqPath.Equals("/push-worker.js", StringComparison.OrdinalIgnoreCase) ||
                 reqPath.Equals("/app-config.json", StringComparison.OrdinalIgnoreCase) ||
                 reqPath.StartsWith("/i18n/", StringComparison.OrdinalIgnoreCase))
             {

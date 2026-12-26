@@ -29,7 +29,7 @@ public sealed class PushTransport(HttpClient client, IConfiguration config)
     }
 }
 
-internal sealed class PushDelivery(OurChapterDbContext db, IDataProtectionProvider protection, PushTransport transport) : IJobHandler
+internal sealed class PushDelivery(OurChapterDbContext db, IDataProtectionProvider protection, PushTransport transport, TimeProvider clock) : IJobHandler
 {
     public string Kind => "push";
     public async Task Run(Job job, CancellationToken ct)
@@ -45,9 +45,15 @@ internal sealed class PushDelivery(OurChapterDbContext db, IDataProtectionProvid
         if (notice.SpaceId != Guid.Empty && !await db.Members.AnyAsync(m => m.SpaceId == notice.SpaceId && m.UserId == user.Id &&
             db.Spaces.Any(s => s.Id == m.SpaceId && !s.Restricted), ct)) return;
         var data = protection.CreateProtector("OurChapter.Push", user.Id.ToString(), subscription.Key).Unprotect(subscription.ProtectedData);
-        var input = Found(JsonSerializer.Deserialize<Subscribe>(data));
+        // Legacy or ambiguous subscriptions are silent until an authenticated browser reconciles.
+        var bound = JsonSerializer.Deserialize<BoundDevice>(data);
+        if (bound?.Device == null || await db.Set<Subscription>().AnyAsync(x => x.Key == subscription.Key && x.UserId != user.Id, ct)) return;
+        var now = clock.GetUtcNow();
+        if (!await db.Sessions.AnyAsync(s => s.Id == bound.Session && s.UserId == user.Id && !s.Revoked && s.Until > now, ct)) return;
+        var input = bound.Device;
         var message = user.Language == "ar" ? "لديك إشعار جديد" : "You have a new notification";
-        if (!await transport.Deliver(input, message, ct)) db.Remove(subscription);
+        if (!await transport.Deliver(input, message, ct))
+            await db.Set<Subscription>().Where(x => x.Id == subscription.Id && x.ProtectedData == subscription.ProtectedData).ExecuteDeleteAsync(ct);
     }
 }
 public sealed class PushAttempt : Entity

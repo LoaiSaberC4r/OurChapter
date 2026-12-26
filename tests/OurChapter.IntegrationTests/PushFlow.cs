@@ -18,6 +18,7 @@ public sealed partial class Flows
     [InlineData("consent")]
     [InlineData("retry")]
     [InlineData("withdraw")]
+    [InlineData("gone")]
     public async Task PushConsentAndWorkerRespectOptOut(string action)
     {
         using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -26,7 +27,9 @@ public sealed partial class Flows
         var rejected = 0;
         var provider = new PushTests.Provider
         {
-            Respond = path => path == "/offline" && rejected++ == 0
+            Respond = path => path == "/offline" && action == "gone"
+                ? System.Net.HttpStatusCode.Gone
+                : path == "/offline" && rejected++ == 0
                 ? System.Net.HttpStatusCode.ServiceUnavailable : System.Net.HttpStatusCode.Created
         };
         using var http = new HttpClient(provider);
@@ -40,7 +43,7 @@ public sealed partial class Flows
         });
         using var c = host.CreateClient();
         var (_, tokens) = await SignedIn(Address(), c);
-        var input = new Subscribe("https://push.example.test/subscription", Point(recipient.ExportParameters(false).Q),
+        var input = new Subscribe("https://push.example.test/subscription?device=" + Guid.NewGuid(), Point(recipient.ExportParameters(false).Q),
             Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(16)));
         async Task Drain()
         {
@@ -53,6 +56,11 @@ public sealed partial class Flows
         await Drain();
         var added = await Create(c, "notifications/push", input);
         Assert.Equal(added.Id, (await Create(c, "notifications/push", input)).Id);
+        var renewed = input with { Auth = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(16)) };
+        Assert.Equal(added.Id, (await Create(c, "notifications/push/reconcile", renewed)).Id);
+        using var stranger = host.CreateClient();
+        await SignedIn(Address(), stranger);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, (await stranger.PostAsJsonAsync(Api + "notifications/push/reconcile", input, Ct)).StatusCode);
         using var scope = host.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
         var user = await db.Sessions.Where(s => s.Id == tokens.SessionId).Select(s => s.UserId).SingleAsync(Ct);
@@ -64,9 +72,16 @@ public sealed partial class Flows
         }
         if (action != "consent")
         {
-            var offline = await Create(c, "notifications/push", input with { Endpoint = "https://push.example.test/offline" });
+            var offline = await Create(c, "notifications/push", input with { Endpoint = "https://push.example.test/offline?device=" + Guid.NewGuid() });
             await Alert();
             Assert.Equal(1, provider.Paths.Count(p => p == "/subscription"));
+            if (action == "gone")
+            {
+                Assert.False(await db.Set<Subscription>().AnyAsync(x => x.Id == offline.Id, Ct));
+                Assert.True(await db.Set<Subscription>().AnyAsync(x => x.Id == added.Id, Ct));
+                Assert.False(await db.Set<PushAttempt>().AnyAsync(x => x.UserId == user, Ct));
+                return;
+            }
             var attempt = await db.Set<PushAttempt>().AsNoTracking().SingleAsync(x => x.UserId == user, Ct);
             Assert.Equal(offline.Id, attempt.Device);
             if (action == "withdraw")

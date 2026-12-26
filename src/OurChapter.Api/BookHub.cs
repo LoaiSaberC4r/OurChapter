@@ -34,18 +34,26 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         {
             if (!await access.Bind(user, session, ct) || actor.Tenant == null || space != null && space != actor.Tenant) yield break;
             space = actor.Space;
-            var audit = await db.Audits.Where(a => a.SpaceId == space &&
+            var audits = db.Audits.Where(a => a.SpaceId == space &&
                     (a.Action.StartsWith("shared.") || a.UserId == user && a.Action.StartsWith("person.")))
-                .OrderByDescending(a => a.At).ThenByDescending(a => a.Id).Select(a => (Guid?)a.Id).FirstOrDefaultAsync(ct);
+                .OrderByDescending(a => a.At).ThenByDescending(a => a.Id).Select(a => (Guid?)a.Id);
             var notices = db.Notices.Where(x => x.UserId == user && (x.SpaceId == space || x.SpaceId == Guid.Empty) &&
                 !actor.Muted.Contains(x.Kind == "capsule-author" ? "capsule" : x.Kind));
-            var latest = await notices.OrderByDescending(n => n.At).ThenByDescending(n => n.Id).Select(n => (Guid?)n.Id).FirstOrDefaultAsync(ct);
-            var unread = await notices.CountAsync(n => !n.Read, ct);
             var now = clock.GetUtcNow();
-            var available = await db.Capsules.CountAsync(c => c.SpaceId == space && c.Sealed && c.Opens <= now &&
-                (c.Recipient == user || c.Both && c.Author == user), ct);
-            var state = (audit, latest, unread, available);
-            if (previous != state) yield return unread;
+            var capsules = db.Capsules.Where(c => c.SpaceId == space && c.Sealed && c.Opens <= now &&
+                (c.Recipient == user || c.Both && c.Author == user));
+            // One snapshot query for the four cursors. Bind still runs on every tick.
+            var snapshot = await db.Members.Where(m => m.UserId == user && m.SpaceId == space)
+                .Select(m => new
+                {
+                    Audit = audits.FirstOrDefault(),
+                    Notice = notices.OrderByDescending(n => n.At).ThenByDescending(n => n.Id).Select(n => (Guid?)n.Id).FirstOrDefault(),
+                    Unread = notices.Count(n => !n.Read),
+                    Available = capsules.Count()
+                }).SingleOrDefaultAsync(ct);
+            if (snapshot == null) yield break;
+            var state = (snapshot.Audit, snapshot.Notice, snapshot.Unread, snapshot.Available);
+            if (previous != state) yield return snapshot.Unread;
             previous = state;
         } while (await timer.WaitForNextTickAsync(ct));
     }

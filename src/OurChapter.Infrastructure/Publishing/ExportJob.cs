@@ -16,7 +16,8 @@ internal sealed class Encoder(IConfiguration config) : IQrEncoder
         var address = new Uri(root, "/api/v1/qr/" + id);
         using var data = QRCodeGenerator.GenerateQrCode(address.AbsoluteUri, QRCodeGenerator.ECCLevel.Q);
         using var png = new PngByteQRCode(data);
-        return new MemoryStream(png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true), false);
+        var bytes = png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true);
+        return new MemoryStream(bytes, 0, bytes.Length, writable: false, publiclyVisible: true);
     }
 }
 public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor, TimeProvider clock, IPrivateVolume files, PrintRenderer renderer) : StagedJob(files)

@@ -344,11 +344,15 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(duplicate, copy with { Title = "other" }, Ct)).StatusCode);
         var input = new BulkRequest(Guid.NewGuid(), "addTags", [new(second.Id, 1), new(original.Id, 99), new(Guid.NewGuid(), 1)], Tags: ["أَمل", "امل"]);
         var request = await Create(client, "memories/bulk-operations", input);
+        var history = Api + "memories/bulk-operations?restore=false";
+        Assert.Contains(request.Id, (await client.GetFromJsonAsync<Guid[]>(history, Ct))!);
+        Assert.DoesNotContain(request.Id, (await outsider.GetFromJsonAsync<Guid[]>(history, Ct))!);
         await ProcessJobs();
         var path = Api + "memories/bulk-operations/" + request.Id;
         var result = await client.GetFromJsonAsync<WorkStatus>(path, Ct);
         Assert.Equal(1, result!.Succeeded);
         Assert.Equal(3, result.Processed);
+        Assert.Contains(request.Id, (await client.GetFromJsonAsync<Guid[]>(history, Ct))!);
         Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(path, Ct)).StatusCode);
         var usage = await client.GetFromJsonAsync<StorageUsage>(Api + "storage/usage", Ct);
         Assert.Equal(usage!.Originals * 2, usage.Referenced);

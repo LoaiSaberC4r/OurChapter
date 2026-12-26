@@ -70,6 +70,8 @@ public sealed class HeavyWorkCoordinator(WorkerOptions options) : IDisposable
     public static bool IsHeavy(string kind) =>
         kind is "media" or "export" or "generation" or "import" or "derivatives" or "backup" or "restore-check";
 
+    public bool Active => gate.CurrentCount < options.EffectiveHeavyConcurrency;
+
     public bool TryAcquire(string kind) => !IsHeavy(kind) || gate.Wait(0);
 
     public void Release(string kind)

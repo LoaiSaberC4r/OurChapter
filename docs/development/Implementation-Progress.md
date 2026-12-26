@@ -1,5 +1,11 @@
 # OurChapter implementation progress
 
+## OC-MASTER-007 · Phase 04.1
+
+The coordinated client uses [seven new operations](../api/Phase04-closure.md) for 216 total. No schema migration. Existing push records require a successful owner reconciliation before delivery. Logout also retires the account's transient filter references. Workspace checks still revalidate every four seconds. The embedded worker gives short notification work a separate scope while the heavy lane is occupied.
+
+High-quality printing still selects originals or the HEIC print derivative. A sandboxed offline Chromium context receives only the resolved private files and produces a stream per pixel-bounded batch. The spool uses a unique private temporary file with delete-on-close. PdfPig copies each page with annotations into the existing staged output. Quota checks, lease renewal, bounded retries, authorization at completion and atomic publication still apply. Check the [host runbook](../deployment/monsterasp-premium-single.md) and the coordinated frontend verification reports before deployment.
+
 ## OC-MASTER-004
 
 The [candidate report](OC-MASTER-004.md) supersedes previous verification totals. See the [requirement matrix](Requirement-Traceability.md), [release commands](Runbook.md#full-backend-verification) and [client integration guide](../api/Frontend-Integration.md). The candidate preserves the 203 business operations and adds two forward migrations. It changes journal recovery tests, rendering and catalog snapshots, search projections, tag and batch writes, archive processing, privacy revocation and verification dependencies.
