@@ -13,8 +13,7 @@ public sealed partial class Flows
     public async Task DecimalUploadBoundaries()
     {
         var root = Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES");
-        Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_SCANNER") == null,
-            "Requires --large synthetic media fixtures and the product scanner");
+        Assert.SkipWhen(root == null, "Requires --large synthetic media fixtures and FFmpeg");
         using var c = FreshClient();
         await SignedIn(Address(), c);
         var url = Api + "media/uploads";
@@ -84,7 +83,6 @@ public sealed partial class Flows
     [Fact]
     public async Task VoiceRecordingAppliesDurationLimitToDecodedContainer()
     {
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_SCANNER") == null, "Requires scanner and FFmpeg");
         using var c = FreshClient();
         await WithMemory(c);
         using var scope = app.Services.CreateScope();
@@ -105,7 +103,7 @@ public sealed partial class Flows
     public async Task AllApprovedContainersPreserveOriginals()
     {
         var root = Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES");
-        Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_SCANNER") == null, "Requires synthetic files and scanner");
+        Assert.SkipWhen(root == null, "Requires synthetic files and FFmpeg");
         using var c = FreshClient();
         await SignedIn(Address(), c);
         string[] types = ["image/jpeg","image/png","image/webp","image/heic","video/mp4","video/quicktime","video/webm",

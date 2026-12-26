@@ -112,7 +112,7 @@ The 204 operations below are generated from the test host. Parameter names appea
 | PUT | /api/v1/categories/{id} | Active membership or pending founder | CategoryInput (id) | 200 Receipt |
 | POST | /api/v1/categories/{id}/reset | Active membership or pending founder | — (id, version) | 200 Receipt |
 | GET | /api/v1/categories/default-image | Active membership or pending founder | — | 200 image/svg+xml |
-| GET | /api/v1/deleted | Active membership or pending founder | — (offset) | 200 DeletedItem[] |
+| GET | /api/v1/deleted | Active membership or pending founder | — (offset, kind) | 200 DeletedItem[] |
 | POST | /api/v1/deleted | Active membership or pending founder | RemovalInput | 200 Receipt |
 | POST | /api/v1/deleted/{id}/approve | Active membership or pending founder | — (id, version) | 200 Receipt |
 | POST | /api/v1/deleted/{id}/reject | Active membership or pending founder | — (id, version) | 200 Receipt |
@@ -148,7 +148,7 @@ The 204 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/journey/{mode} | Active membership or pending founder | — (mode, year, location, offset) | 200 MemoryCard[] |
 | GET | /api/v1/journey/review/{year} | Active membership or pending founder | — (year, offset) | 200 YearReview |
 | GET | /api/v1/locale | Account | — | 200 AnonymousTypeOfstringAndstringAndstringAndstringAndDateTimeOffsetAndstringAndstring |
-| GET | /api/v1/media | Owner or authorized member | — (offset) | 200 AssetInfo[] |
+| GET | /api/v1/media | Owner or authorized member | — (offset, limit, kind, voice, scope, search, from, until, sort) | 200 AssetInfo[] |
 | GET | /api/v1/media/{id} | Owner or authorized member | — (id, preview, original, playback, size) | 200/206 stream |
 | GET | /api/v1/media/{id}/dependencies | Space member | — (id) | 200 Dependencies |
 | GET | /api/v1/media/{id}/metadata | Owner or authorized member | — (id) | 200 MediaView |

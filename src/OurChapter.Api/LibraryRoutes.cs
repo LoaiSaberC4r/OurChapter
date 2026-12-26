@@ -31,7 +31,8 @@ public static class LibraryRoutes
         media.MapPost("/uploads/{id:guid}/retry", (Guid id, Assets h, CancellationToken ct) => h.Retry(id, ct));
         media.MapGet("/uploads/{id:guid}", (Guid id, Assets h, CancellationToken ct) => h.Status(id, ct));
         media.MapPut("/uploads/{id:guid}", (Guid id, long offset, HttpRequest r, Assets h, CancellationToken ct) => h.Append(id, offset, r.ContentLength, r.Body, ct)).Accepts<Stream>("application/octet-stream");
-        media.MapGet("/", (int? offset, Assets h, CancellationToken ct) => h.List(offset ?? 0, ct));
+        media.MapGet("/", (int? offset, int? limit, string? kind, bool? voice, string? scope, string? search, DateOnly? from, DateOnly? until, string? sort, Assets h, CancellationToken ct) =>
+            h.List(offset ?? 0, ct, limit, kind, voice, scope, search, from, until, sort));
         media.MapGet("/{id:guid}", async (Guid id, bool? preview, bool? original, bool? playback, string? size, Assets h, CancellationToken ct) => File(await h.Read(id, preview ?? false, original ?? false, ct, playback ?? false, size)))
             .MediaDownload("application/pdf", "text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
         var categories = api.MapGroup("/categories").WithTags("Categories");

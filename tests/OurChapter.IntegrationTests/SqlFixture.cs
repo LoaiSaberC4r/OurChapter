@@ -34,12 +34,21 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
     private readonly CountCommands commands = new();
     internal long Commands => Interlocked.Read(ref commands.Count);
     internal Action<SqlCommand>? ObserveSearch { set => commands.Observe = value; }
-    private readonly MsSqlContainer sql;
+    private readonly MsSqlContainer? sql;
+    private readonly string? externalConnection;
+    private readonly string databaseName = "OurChapterTests";
     private readonly string scratch = Directory.CreateTempSubdirectory("oc-sql-check-").FullName;
     public SqlFixture()
     {
+        var external = Environment.GetEnvironmentVariable("OC_SQL_CONNECTION");
+        if (!string.IsNullOrWhiteSpace(external))
+        {
+            databaseName = "OC_IntTest_" + Guid.NewGuid().ToString("N");
+            externalConnection = new SqlConnectionStringBuilder(external) { InitialCatalog = databaseName }.ConnectionString;
+            return;
+        }
         // Backup verification also starts an isolated server. Keep SQL buffer
-        // pools bounded when both servers share Docker with clamd and Chromium.
+        // pools bounded when both servers share Docker with Chromium.
         var builder = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
             .WithEnvironment("MSSQL_MEMORY_LIMIT_MB", "2048");
         if (Environment.GetEnvironmentVariable("OC_BACKUP_CHECK") == "1")
@@ -63,11 +72,13 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
     }
     private readonly string signingKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
     public string Root { get; } = Directory.CreateTempSubdirectory("oc-").FullName;
+    private string DatabaseConnectionString => externalConnection ??
+        new SqlConnectionStringBuilder(sql!.GetConnectionString()) { InitialCatalog = databaseName }.ConnectionString;
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
         builder.ConfigureServices(s => s.AddDbContext<OurChapterDbContext>(o => o.AddInterceptors(commands)));
-        builder.UseSetting("ConnectionStrings:Database", new SqlConnectionStringBuilder(sql.GetConnectionString()) { InitialCatalog = "OurChapterTests" }.ConnectionString);
+        builder.UseSetting("ConnectionStrings:Database", DatabaseConnectionString);
         builder.UseSetting("Security:SigningKey", signingKey);
         builder.UseSetting("Storage:Root", Root);
         builder.UseSetting("Backup:Root", Path.Combine(scratch, "sets"));
@@ -75,22 +86,31 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("Backup:SqlExchange", "/oc-exchange");
         builder.UseSetting("Backup:Keys", Path.Combine(scratch, "keys"));
         builder.UseSetting("PublicOrigin", "https://example.test");
-        builder.UseSetting("Scanner:Host", Environment.GetEnvironmentVariable("OC_SCANNER"));
-        builder.UseSetting("Scanner:Port", Environment.GetEnvironmentVariable("OC_SCANNER_PORT") ?? "3310");
         builder.UseSetting("Rendering:Browser", Environment.GetEnvironmentVariable("OC_BROWSER"));
     }
     public async ValueTask InitializeAsync()
     {
         var ct = TestContext.Current.CancellationToken;
-        await sql.StartAsync(ct);
+        if (sql != null) await sql.StartAsync(ct);
         await using var scope = Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
         await db.Database.MigrateAsync(ct);
     }
     public override async ValueTask DisposeAsync()
     {
+        if (externalConnection != null)
+        {
+            try
+            {
+                await using var scope = Services.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                if (db.Database.GetDbConnection().Database == databaseName)
+                    await db.Database.EnsureDeletedAsync();
+            }
+            catch { }
+        }
         await base.DisposeAsync();
-        await sql.DisposeAsync();
+        if (sql != null) await sql.DisposeAsync();
         Directory.Delete(Root, true);
         Directory.Delete(scratch, true);
     }

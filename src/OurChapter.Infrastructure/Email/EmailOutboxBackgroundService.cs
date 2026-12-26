@@ -9,6 +9,7 @@ namespace OurChapter.Infrastructure.Email;
 internal sealed partial class EmailOutboxBackgroundService(
     IServiceScopeFactory scopeFactory,
     IOptions<EmailOutboxOptions> options,
+    WorkerOptions workerOptions,
     ILogger<EmailOutboxBackgroundService> logger)
     : BackgroundService
 {
@@ -20,6 +21,10 @@ internal sealed partial class EmailOutboxBackgroundService(
         {
             return;
         }
+
+        var minSeconds = _options.PollingIntervalSeconds;
+        var maxSeconds = Math.Max(minSeconds, workerOptions.EffectiveEmailIdleMaxPollSeconds);
+        var currentIdleSeconds = minSeconds;
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -40,9 +45,23 @@ internal sealed partial class EmailOutboxBackgroundService(
                 ProcessorFailed(logger, exception.GetType().Name);
             }
 
-            var delay = processed >= _options.BatchSize
-                ? TimeSpan.FromMilliseconds(250)
-                : TimeSpan.FromSeconds(_options.PollingIntervalSeconds);
+            TimeSpan delay;
+            if (processed >= _options.BatchSize)
+            {
+                currentIdleSeconds = minSeconds;
+                delay = TimeSpan.FromMilliseconds(250);
+            }
+            else if (processed > 0)
+            {
+                currentIdleSeconds = minSeconds;
+                delay = TimeSpan.FromSeconds(minSeconds);
+            }
+            else
+            {
+                delay = TimeSpan.FromSeconds(currentIdleSeconds);
+                currentIdleSeconds = Math.Min(maxSeconds, currentIdleSeconds * 2);
+            }
+
             await Task.Delay(delay, stoppingToken);
         }
     }

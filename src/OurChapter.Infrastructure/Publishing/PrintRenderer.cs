@@ -1,15 +1,16 @@
-using System.Text;
 using System.Net;
+using System.Text;
 using Microsoft.Playwright;
-using UglyToad.PdfPig;
-using UglyToad.PdfPig.Writer;
 using OurChapter.Application.Publishing;
 using OurChapter.Infrastructure.Media;
+using OurChapter.Infrastructure.Options;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Writer;
 using static System.FormattableString;
 namespace OurChapter.Infrastructure.Publishing;
 
 public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateVolume files, IConfiguration config, IQrEncoder encoder,
-    Application.Library.StorageLimits limits)
+    Application.Library.StorageLimits limits, MediaToolOptions tools, WorkerOptions workerOptions)
 {
     public static bool BelowPrintResolution(int width, int height, double boxWidthMm, double boxHeightMm, bool fullSize, int thumbnail = 480)
     {
@@ -62,8 +63,21 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         bool warn = false;
         int number = 0, batchPages = 0;
         long pixels = 0;
+        var lowResource = workerOptions.Profile == HostingProfile.LowResource;
+        var launchOptions = new BrowserTypeLaunchOptions
+        {
+            ExecutablePath = tools.ResolveChromium(config),
+            ChromiumSandbox = true,
+            Headless = true,
+            Timeout = 60_000,
+            Args = lowResource
+                ? ["--disable-dev-shm-usage", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--renderer-process-limit=1"]
+                : null
+        };
+        var maxBatchPages = lowResource ? 8 : 32;
+        var maxBatchPixels = lowResource ? 16_000_000L : 48_000_000L;
         using var runtime = await Playwright.CreateAsync();
-        await using var browser = await runtime.Chromium.LaunchAsync(new() { ExecutablePath = config["Rendering:Browser"], ChromiumSandbox = true, Headless = true });
+        await using var browser = await runtime.Chromium.LaunchAsync(launchOptions);
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         using var writer = new PdfDocumentBuilder(output, disposeStream: false);
         var copy = new PdfDocumentBuilder.AddPageOptions { KeepAnnotations = true };
@@ -99,7 +113,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                 .Select(e => e.Media!.Value).Distinct().Where(assets.ContainsKey)
                 .Sum(id => options.HighQuality && assets[id].Kind == "photo"
                     ? (long)assets[id].Width * assets[id].Height : (long)limits.Thumbnail * limits.Thumbnail);
-            if (batchPages != 0 && (batchPages >= 32 || pixels + pagePixels > 48_000_000 || html.Length > 2_000_000))
+            if (batchPages != 0 && (batchPages >= maxBatchPages || pixels + pagePixels > maxBatchPixels || html.Length > 2_000_000))
                 await Flush();
             pixels += pagePixels;
             batchPages++;

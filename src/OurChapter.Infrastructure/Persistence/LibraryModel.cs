@@ -26,6 +26,9 @@ public sealed partial class OurChapterDbContext
         asset.HasOne<Account>().WithMany().HasForeignKey(x => x.UserId);
         asset.HasOne<Space>().WithMany().HasForeignKey(x => x.SpaceId);
         asset.HasIndex(x => new { x.SpaceId, x.State, x.Deleted });
+        asset.HasIndex(x => new { x.SpaceId, x.Created, x.Id })
+            .IsDescending(false, true, false)
+            .HasFilter("[Scope] = N'shared' AND [State] = N'ready' AND [Deleted] IS NULL");
         asset.HasIndex(x => new { x.UserId, x.Scope });
         asset.HasQueryFilter("ActorVisibility", x => x.SpaceId != null && x.SpaceId == Tenant || x.SpaceId == null && x.UserId == CurrentUser);
         b.Entity<Chunk>().ToTable("Chunks", "media").HasKey(x => new { x.AssetId, x.Offset });

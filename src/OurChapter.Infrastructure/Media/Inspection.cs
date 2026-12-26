@@ -1,7 +1,8 @@
 using MetadataExtractor;
 using MetadataExtractor.Formats.Exif;
-using System.Text.Json;
+using OurChapter.Infrastructure.Options;
 using System.Globalization;
+using System.Text.Json;
 namespace OurChapter.Infrastructure.Media;
 
 internal static class Inspection
@@ -12,13 +13,16 @@ internal static class Inspection
         return $"scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease";
     }
 
-    public static async Task<long> Hash(string[] source, IPrivateVolume files, CancellationToken ct)
+    public static async Task<long> Hash(string[] source, IPrivateVolume files, MediaToolOptions tools, WorkerOptions workerOptions, CancellationToken ct)
     {
         var key = Guid.NewGuid();
         try
         {
-            await Processor.Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-frames:v", "1",
-                "-vf", "scale=9:8:flags=area,format=gray", "-f", "rawvideo", files.FilePath(key, "tmp")], ct);
+            var threads = workerOptions.EffectiveFfmpegThreads.ToString(CultureInfo.InvariantCulture);
+            var workingDir = Processor.ResolveWorkingDirectory(tools, files.Root);
+            await Processor.Execute(tools.ResolveFfmpeg(), ["-nostdin", "-threads", threads, .. source, "-frames:v", "1",
+                "-vf", "scale=9:8:flags=area,format=gray", "-f", "rawvideo", files.FilePath(key, "tmp")],
+                ct, TimeSpan.FromSeconds(workerOptions.FfmpegTimeoutSeconds), workingDir);
             var pixels = await File.ReadAllBytesAsync(files.FilePath(key, "tmp"), ct);
             Require(pixels.Length == 72, "media.codec");
             long hash = 0;
@@ -65,7 +69,7 @@ internal static class Inspection
         }
         catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
         {
-            // Optional EXIF is independent of the required signature, scan and decoder checks.
+            // Optional EXIF is independent of the required signature and decoder checks.
         }
         return info;
     }

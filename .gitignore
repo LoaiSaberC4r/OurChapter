@@ -5,6 +5,7 @@
 *.user
 *.suo
 TestResults/
+artifacts/
 coverage/
 logs/
 *.db

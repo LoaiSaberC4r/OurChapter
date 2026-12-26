@@ -1,3 +1,5 @@
+using OurChapter.Infrastructure.Options;
+
 namespace OurChapter.Infrastructure;
 
 public sealed record JobPolicy(int LeaseSeconds = 120, int RenewSeconds = 30, int DeadlineSeconds = 300,
@@ -16,8 +18,16 @@ public sealed class JobPolicies
         ["backup"] = new(600, 60, 14400, 3, 60, 1),
         ["reconcile"] = new(300, 45, 3600, 3, 30, 1)
     };
-    public JobPolicies(IConfiguration configuration)
+    public JobPolicies(IConfiguration configuration, WorkerOptions? workerOptions = null)
     {
+        if (workerOptions?.Profile == HostingProfile.LowResource)
+        {
+            foreach (var heavy in new[] { "media", "export", "generation", "import", "derivatives" })
+            {
+                var p = this[heavy];
+                policies[heavy] = p with { Concurrency = Math.Min(p.Concurrency, workerOptions.EffectiveHeavyConcurrency) };
+            }
+        }
         foreach (var entry in configuration.GetSection("Jobs").GetChildren())
         {
             var p = this[entry.Key];

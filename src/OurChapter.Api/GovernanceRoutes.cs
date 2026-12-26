@@ -8,7 +8,7 @@ public static class GovernanceRoutes
         api.MapGet("/activity", (int? offset, ISharedActivity h, CancellationToken ct) => h.List(offset ?? 0, ct));
         api.MapGet("/media/{id:guid}/dependencies", (Guid id, Recovery h, CancellationToken ct) => h.References(id, ct));
         var recovery = api.MapGroup("/deleted").WithTags("Recovery");
-        recovery.MapGet("/", (int? offset, Recovery h, CancellationToken ct) => h.Deleted(offset ?? 0, ct));
+        recovery.MapGet("/", (int? offset, string? kind, Recovery h, CancellationToken ct) => h.Deleted(offset ?? 0, ct, kind));
         recovery.MapPost("/", (RemovalInput r, Recovery h, CancellationToken ct) => h.Delete(r, ct));
         foreach (var action in new[] { "request", "approve", "reject", "restore" })
             recovery.MapPost("/{id:guid}/" + action, (Guid id, int version, Recovery h, CancellationToken ct) => h.Decide(id, action, version, ct));

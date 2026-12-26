@@ -144,8 +144,8 @@ public sealed partial class Flows
     public async Task RepresentativeWorkload()
     {
         var root = Environment.GetEnvironmentVariable("OC_REPORT_DIR");
-        Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_SCANNER") == null || Environment.GetEnvironmentVariable("OC_BROWSER") == null,
-            "Set OC_REPORT_DIR, OC_SCANNER and OC_BROWSER for load measurement");
+        Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_BROWSER") == null,
+            "Set OC_REPORT_DIR and OC_BROWSER for load measurement");
         var email = Address();
         using var client = FreshClient();
         await SignedIn(email, client);

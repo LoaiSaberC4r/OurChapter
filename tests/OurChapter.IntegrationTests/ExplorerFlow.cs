@@ -33,8 +33,7 @@ public sealed partial class Flows
         var art = new CategoryStyle("star", "#339999", "sample", artwork);
         var forged = data with { Definition = JsonSerializer.Serialize(art with { Artwork = artwork[..^4] }), RightsConfirmed = true };
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync(Api + "admin/catalog", forged, Ct)).StatusCode);
-        if (Environment.GetEnvironmentVariable("OC_SCANNER") != null)
-            data = data with { Definition = JsonSerializer.Serialize(art), RightsConfirmed = true };
+        data = data with { Definition = JsonSerializer.Serialize(art), RightsConfirmed = true };
         var item = await Create(admin, "admin/catalog", data);
         await WithMemory(first);
         var path = Api + "admin/catalog/" + item.Id;

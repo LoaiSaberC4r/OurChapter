@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Logging;
+using OurChapter.Infrastructure.Options;
 namespace OurChapter.Infrastructure;
 
 public interface IJobHandler
@@ -10,7 +11,7 @@ public interface IJobHandler
 }
 
 public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumerable<IJobHandler> handlers,
-    ILogger<JobPump> log, JobPolicies policies, IServiceScopeFactory scopes)
+    ILogger<JobPump> log, JobPolicies policies, IServiceScopeFactory scopes, HeavyWorkCoordinator heavy)
 {
     private static readonly Meter Meter = new("OurChapter");
     private static readonly Counter<int> Attempts = Meter.CreateCounter<int>("jobs.processed");
@@ -51,8 +52,10 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
         if (candidates.Count == 0) return false;
         var lease = Guid.NewGuid();
         Guid next = default;
+        string? claimedKind = null;
         foreach (var candidate in candidates.DistinctBy(x => x.Kind))
         {
+            if (!heavy.TryAcquire(candidate.Kind)) continue;
             var p = policies[candidate.Kind];
             // Range locks serialize the per-kind concurrency check across worker processes.
             var claimed = await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -62,9 +65,12 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
                   AND (SELECT COUNT(*) FROM [system].[Jobs] WITH (UPDLOCK,HOLDLOCK)
                        WHERE [Kind]={candidate.Kind} AND [Lease] IS NOT NULL AND [Due]>{now} AND [Done]=0) < {p.Concurrency}
                 """, ct);
-            if (claimed == 1) { next = candidate.Id; break; }
+            if (claimed == 1) { next = candidate.Id; claimedKind = candidate.Kind; break; }
+            heavy.Release(candidate.Kind);
         }
         if (next == default) return false;
+        try
+        {
         var job = await db.Jobs.AsNoTracking().SingleAsync(x => x.Id == next && x.Lease == lease, ct);
         var policy = policies[job.Kind];
         var started = clock.GetTimestamp();
@@ -145,6 +151,11 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
             Duration.Record(clock.GetElapsedTime(started).TotalSeconds, kind);
             try { staged?.Discard(); }
             catch (IOException) { log.LogWarning("Staging cleanup deferred for job {JobId}", job.Id); }
+        }
+        }
+        finally
+        {
+            if (claimedKind != null) heavy.Release(claimedKind);
         }
         return true;
     }

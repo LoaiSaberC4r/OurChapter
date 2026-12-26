@@ -1,10 +1,11 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.SqlClient;
 using OurChapter.Application.Governance;
 using OurChapter.Application.Library;
 using OurChapter.Infrastructure.Media;
-using System.Security.Cryptography;
-using System.Text.Json;
 
 namespace OurChapter.Infrastructure.Governance;
 
@@ -12,11 +13,13 @@ internal sealed class Backups(OurChapterDbContext db, Actor actor, Access access
     IConfiguration config, IPrivateVolume files) : IBackups, IJobHandler
 {
     public string Kind => "backup";
+    private bool IsProviderManaged => string.Equals(config["Backup:Mode"], "ProviderManaged", StringComparison.OrdinalIgnoreCase);
     private string Root => Path.GetFullPath(config["Backup:Root"] ?? throw new Rule("backup.configuration", 503));
     private string Exchange => Path.GetFullPath(config["Backup:Exchange"] ?? throw new Rule("backup.configuration", 503));
     private string Keys => Path.GetFullPath(config["Backup:Keys"] ?? throw new Rule("backup.configuration", 503));
     private void Check()
     {
+        Require(!IsProviderManaged, "backup.provider_managed", 503);
         var paths = new[] { Root, Exchange, Keys, files.Root }.Select(p => Path.TrimEndingDirectorySeparator(p) + Path.DirectorySeparatorChar).ToArray();
         Require(paths.All(p => paths.Count(q => p.StartsWith(q, StringComparison.OrdinalIgnoreCase)) == 1), "backup.configuration", 503);
     }
@@ -44,6 +47,7 @@ internal sealed class Backups(OurChapterDbContext db, Actor actor, Access access
     }, ct);
     public Task<Receipt> Verify(Guid id, DateTimeOffset? until, CancellationToken ct) => atomic.Run(async () =>
     {
+        Require(!IsProviderManaged, "backup.provider_managed", 503);
         var source = Found(await db.Jobs.SingleOrDefaultAsync(j => j.Kind == "backup" && j.Target == id && j.Done && !j.Cancelled && j.Retired == null, ct));
         Require(until == null || until > source.Completed && until < clock.GetUtcNow(), "backup.point");
         var prior = await db.Jobs.Where(j => j.Kind == "restore-check" && j.OperationId == id && j.RestoreAt == until)
@@ -70,6 +74,7 @@ internal sealed class Backups(OurChapterDbContext db, Actor actor, Access access
 
     public async Task Schedule(CancellationToken ct)
     {
+        if (IsProviderManaged) return;
         if (config["Backup:Root"] != null)
         {
             await Retire(ct);
@@ -164,7 +169,15 @@ internal sealed class Backups(OurChapterDbContext db, Actor actor, Access access
         Directory.CreateDirectory(Root);
         var protector = DataProtectionProvider.Create(new DirectoryInfo(Keys), builder =>
         {
-            if (config["Backup:CertificateThumbprint"] is { Length: > 0 } certificate)
+            if (config["Backup:CertificatePath"] is { Length: > 0 } certPath)
+            {
+                var cert = X509CertificateLoader.LoadPkcs12FromFile(
+                    certPath,
+                    config["Backup:CertificatePassword"] ?? throw new Rule("backup.configuration", 503),
+                    X509KeyStorageFlags.EphemeralKeySet);
+                builder.ProtectKeysWithCertificate(cert);
+            }
+            else if (config["Backup:CertificateThumbprint"] is { Length: > 0 } certificate)
                 builder.ProtectKeysWithCertificate(certificate);
         }).CreateProtector("OurChapter.Backup.v1", id.ToString("N"));
         var working = Directory.CreateDirectory(Path.Combine(Exchange, job.Lease!.Value.ToString("N"))).FullName;

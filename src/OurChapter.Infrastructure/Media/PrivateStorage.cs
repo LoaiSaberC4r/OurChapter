@@ -51,3 +51,39 @@ public sealed class PrivateStorage(IConfiguration config) : IPrivateVolume
         catch { Remove(key, "part"); throw; }
     }
 }
+
+internal sealed class StorageCapacity(OurChapterDbContext db, IPrivateVolume files, StorageLimits limits) : IStorageCapacity
+{
+    public async Task EnsureAvailable(long additionalBytes, CancellationToken ct)
+    {
+        if (additionalBytes <= 0) return;
+        if (limits.ReserveFreeBytes > 0)
+        {
+            Directory.CreateDirectory(files.Root);
+            var root = Path.GetPathRoot(files.Root);
+            if (!string.IsNullOrEmpty(root))
+            {
+                try
+                {
+                    var drive = new DriveInfo(root);
+                    if (drive.IsReady)
+                        Require(drive.AvailableFreeSpace - additionalBytes >= limits.ReserveFreeBytes, "storage.quota", 507);
+                }
+                catch (ArgumentException) { }
+                catch (IOException) { }
+            }
+        }
+        if (limits.QuotaBytes <= 0) return;
+        // Account for originals (including retained soft-deleted assets), published derivatives/exports, and active chunks.
+        var originals = await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).AsNoTracking()
+            .Where(a => a.State == "ready" || a.State == "processing" || a.State == "uploading")
+            .SumAsync(a => (long?)a.Size, ct) ?? 0L;
+        var derivatives = await db.Artifacts.AsNoTracking()
+            .Where(a => a.Published && a.Variant != "original")
+            .SumAsync(a => (long?)a.Bytes, ct) ?? 0L;
+        var tempParts = await db.Chunks.AsNoTracking()
+            .SumAsync(c => (long?)c.Size, ct) ?? 0L;
+        var projected = checked(originals + derivatives + tempParts + additionalBytes);
+        Require(projected <= limits.QuotaBytes, "storage.quota", 507);
+    }
+}

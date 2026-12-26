@@ -30,7 +30,7 @@ with pymupdf.open() as pdf:
 if "--large" in sys.argv[2:]:
     from PIL import Image
     import struct
-    # Legal container padding isolates the transport and scanner byte limits
+    # Legal container padding isolates the transport and file-size byte limits
     # from duration and pixel limits. Keep memory independent of file size.
     limits = root / "limits"
     limits.mkdir()
