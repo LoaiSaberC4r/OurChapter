@@ -333,10 +333,12 @@ public sealed partial class Flows
             Assert.Contains("no-store", rootRes.Headers.CacheControl?.ToString() ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.Equal("nosniff", rootRes.Headers.GetValues("X-Content-Type-Options").Single());
             Assert.Equal("DENY", rootRes.Headers.GetValues("X-Frame-Options").Single());
+            Assert.Contains("frame-ancestors 'none'", rootRes.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
 
             var deepRes = await client.GetAsync("/app/media", Ct);
             Assert.Equal(HttpStatusCode.OK, deepRes.StatusCode);
             Assert.Contains("OurChapter SPA", await deepRes.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+            Assert.Contains("default-src 'self'", deepRes.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
 
             var cfgRes = await client.GetAsync("/app-config.json", Ct);
             Assert.Equal(HttpStatusCode.OK, cfgRes.StatusCode);
@@ -355,6 +357,57 @@ public sealed partial class Flows
         finally
         {
             webRoot.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void MonsterAspWebConfigIsIisCompatibleAndProtectsApiRoutes()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(dir.FullName, "OurChapter.sln"))) dir = dir.Parent!;
+        var webConfigPath = Path.Combine(dir.FullName, "deploy", "monsterasp", "web.config");
+        var doc = System.Xml.Linq.XDocument.Load(webConfigPath);
+
+        Assert.Empty(doc.Descendants("webSockets"));
+        var hidden = doc.Descendants("hiddenSegments").Single();
+        Assert.DoesNotContain(hidden.Elements("add"),
+            e => string.Equals((string?)e.Attribute("segment"), "backups", StringComparison.OrdinalIgnoreCase));
+        var appDataOps = hidden.Elements()
+            .Where(e => string.Equals((string?)e.Attribute("segment"), "App_Data", StringComparison.OrdinalIgnoreCase))
+            .Select(e => e.Name.LocalName).ToArray();
+        Assert.Equal(new[] { "remove", "add" }, appDataOps);
+        var aspNet = doc.Descendants("aspNetCore").Single();
+        Assert.Equal("inprocess", (string?)aspNet.Attribute("hostingModel"));
+        var limit = doc.Descendants("requestLimits").Single();
+        Assert.Equal("536870912", (string?)limit.Attribute("maxAllowedContentLength"));
+
+        var iisOptions = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Builder.IISServerOptions>>().Value;
+        Assert.Equal(536_870_912, iisOptions.MaxRequestBodySize);
+    }
+
+    [Fact]
+    public async Task ExternalConfigFileLoadsAtRuntimeWithEnvOverridePrecedence()
+    {
+        var scratch = Directory.CreateTempSubdirectory("oc-ext-cfg-");
+        var cfgPath = Path.Combine(scratch.FullName, "appsettings.External.json");
+        var prevFile = Environment.GetEnvironmentVariable("OURCHAPTER_CONFIG_FILE");
+        var prevOverride = Environment.GetEnvironmentVariable("Worker__HousekeepingIntervalMinutes");
+        try
+        {
+            await File.WriteAllTextAsync(cfgPath, """{"Worker":{"HousekeepingIntervalMinutes":42,"FfmpegTimeoutSeconds":180}}""", Ct);
+            Environment.SetEnvironmentVariable("OURCHAPTER_CONFIG_FILE", cfgPath);
+            Environment.SetEnvironmentVariable("Worker__HousekeepingIntervalMinutes", "27");
+
+            await using var host = app.WithWebHostBuilder(_ => { });
+            var opts = host.Services.GetRequiredService<WorkerOptions>();
+            Assert.Equal(180, opts.FfmpegTimeoutSeconds);
+            Assert.Equal(27, opts.HousekeepingIntervalMinutes);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OURCHAPTER_CONFIG_FILE", prevFile);
+            Environment.SetEnvironmentVariable("Worker__HousekeepingIntervalMinutes", prevOverride);
+            scratch.Delete(true);
         }
     }
 }

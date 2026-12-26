@@ -1,6 +1,6 @@
 # MonsterASP.NET Premium Single Deployment Runbook
 
-This runbook documents deploying OurChapter (Angular frontend + .NET 10 API with Embedded background worker) as a single HTTPS IIS site on **MonsterASP.NET Premium Single** (Windows Server, IIS 10, .NET 10, 512 MB RAM target, 25 GB storage, hosted SQL Server 2 GB).
+This runbook documents deploying OurChapter (Angular frontend + .NET 10 API with Embedded background worker) as a single HTTPS IIS site on **MonsterASP.NET Premium Windows Hosting** (Windows Server, IIS 10, .NET 10, hosted SQL Server). Final hosting RAM allocation should be selected using measured application + media/PDF workload benchmarks (the optional `Worker:Profile=LowResource` profile reduces background concurrency on tighter plans without disabling approved features).
 
 > Standalone `OurChapter.Worker` and Docker Compose remain supported for future VPS deployments by setting `Worker:Mode=Standalone`.
 
@@ -8,7 +8,7 @@ This runbook documents deploying OurChapter (Angular frontend + .NET 10 API with
 
 1. **Hosting Runtime:** Select **.NET 10** (In-Process IIS via `AspNetCoreModuleV2`, `win-x64`).
 2. **AlwaysRunning:** Open a MonsterASP.NET support ticket requesting **AlwaysRunning** on the website app pool so IIS does not shut down the embedded background worker and SignalR connections after idle timeouts.
-3. **WebSockets:** Ensure WebSockets are enabled (configured in `web.config` `<webSockets enabled="true" />`).
+3. **WebSockets:** Enable WebSockets in the MonsterASP.NET control panel. `deploy/monsterasp/web.config` intentionally omits `<webSocket>` (and never uses invalid `<webSockets>`) so IIS inherits the provider configuration without triggering locked-section `500.19` errors. SignalR negotiates WebSockets where supported and supports header-authenticated Long Polling.
 4. **HTTPS Certificate:** Enable Free Let's Encrypt SSL (or custom TLS certificate) and enforce HTTPS redirection.
 5. **Hosted SQL Server:** Create the 2 GB SQL Server database and record its server hostname, database name, user, and password. Enable daily automated `.bak` backups in the control panel.
 6. **Filesystem Permissions:** Confirm the IIS application pool identity has **Read/Write/Modify** access ONLY to the private directories outside `wwwroot`.
@@ -72,7 +72,7 @@ This builds the Angular production bundle (`npm run build:prod`), publishes `Our
 
 ## 6. Secret & Environment Configuration
 
-Start from `deploy/monsterasp/appsettings.MonsterAsp.template.json` (never commit secrets). Inject secrets via hosting environment variables or a private outside-Git `appsettings.Production.json` (blocked by `web.config` hidden segments):
+Start from `deploy/monsterasp/appsettings.MonsterAsp.template.json` (never commit secrets). Store production settings in a private JSON file outside the IIS site root (for example `h:\root\home\<ACCOUNT>\private\config\appsettings.Production.json`) and set `OURCHAPTER_CONFIG_FILE` in the hosting environment (or `<environmentVariables>`), then supply or override secrets via hosting environment variables (which always take highest precedence). Do not place `backups` in IIS `<hiddenSegments>`, because `/api/v1/admin/backups` is a legitimate API route; private storage, keys, and backup files must stay outside the site root.
 
 - `ConnectionStrings__Database` — hosted SQL Server connection string with `Encrypt=True;TrustServerCertificate=False;Max Pool Size=25`
 - `Security__SigningKey` — random 48-byte Base64 JWT signing key

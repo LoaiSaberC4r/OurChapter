@@ -46,12 +46,13 @@ try {
 
     Write-Host "3/5 Staging Angular SPA assets into wwwroot and copying IIS web.config..." -ForegroundColor Cyan
     $wwwroot = Join-Path $publishDir "wwwroot"
+    if (Test-Path $wwwroot) { Remove-Item -Recurse -Force $wwwroot }
     New-Item -ItemType Directory -Path $wwwroot -Force | Out-Null
     Copy-Item -Path (Join-Path $browserOut "*") -Destination $wwwroot -Recurse -Force
     Copy-Item -Path (Join-Path $backendRoot "deploy/monsterasp/web.config") -Destination (Join-Path $publishDir "web.config") -Force
     Copy-Item -Path (Join-Path $backendRoot "deploy/monsterasp/appsettings.MonsterAsp.template.json") -Destination (Join-Path $publishDir "appsettings.MonsterAsp.template.json") -Force
     # Remove development settings from the production artifact
-    Remove-Item -LiteralPath (Join-Path $publishDir "appsettings.Development.json") -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -Path $publishDir -Filter "appsettings.Development*.json" -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
     Write-Host "4/5 Generating idempotent EF Core SQL migration script..." -ForegroundColor Cyan
     $sqlOut = Join-Path (Split-Path -Parent $publishDir) "migrate-ourchapter.sql"
@@ -59,11 +60,10 @@ try {
         --project src/OurChapter.Infrastructure `
         --startup-project src/OurChapter.Api `
         --configuration Release `
-        --no-build `
         -o $sqlOut
     if ($LASTEXITCODE -ne 0) { throw "EF migration script generation failed." }
 
-    Write-Host "5/5 Verifying combined artifact hygiene..." -ForegroundColor Cyan
+    Write-Host "5/5 Verifying combined artifact hygiene and IIS web.config..." -ForegroundColor Cyan
     $indexHtml = Get-Content -LiteralPath (Join-Path $wwwroot "index.html") -Raw
     if ($indexHtml -match "ocProof|localhost:5188") {
         throw "Development marker detected in published wwwroot/index.html."
@@ -72,10 +72,36 @@ try {
     if ($appConfig.apiBase -ne "/api/v1") {
         throw "Expected same-origin apiBase '/api/v1' in wwwroot/app-config.json, got '$($appConfig.apiBase)'."
     }
-    foreach ($forbidden in @(".env", "appsettings.Production.json")) {
+    foreach ($forbidden in @(".env", "appsettings.Production.json", "appsettings.Development.json")) {
         if (Test-Path (Join-Path $publishDir $forbidden)) {
-            throw "Secret file $forbidden must not be present in publish output."
+            throw "Forbidden file $forbidden must not be present in publish output."
         }
+    }
+    $testArtifacts = Get-ChildItem -Path $publishDir -Recurse -File | Where-Object {
+        $_.Name -match '\.map$' -or (
+            $_.FullName -notlike "*\.playwright\*" -and $_.Name -match 'Tests\.dll$|xunit|\.spec\.'
+        )
+    }
+    if ($testArtifacts) {
+        throw "Unexpected test or source-map artifacts in publish output: $($testArtifacts.Name -join ', ')"
+    }
+    [xml]$webConfigXml = Get-Content -LiteralPath (Join-Path $publishDir "web.config") -Raw
+    if ($webConfigXml.SelectNodes("//webSockets").Count -gt 0) {
+        throw "Invalid IIS <webSockets> section detected in published web.config."
+    }
+    if ($webConfigXml.SelectNodes("//hiddenSegments/add[@segment='backups']").Count -gt 0) {
+        throw "Published web.config must not block the 'backups' segment (/api/v1/admin/backups)."
+    }
+    $appDataNodes = @($webConfigXml.SelectNodes("//hiddenSegments/*[@segment='App_Data']") | ForEach-Object { $_.LocalName })
+    if ($appDataNodes.Count -lt 2 -or $appDataNodes[0] -ne "remove" -or $appDataNodes[1] -ne "add") {
+        throw "Published web.config must remove App_Data before re-adding it to prevent IIS 500.19 duplicates."
+    }
+    $aspNetCore = $webConfigXml.SelectSingleNode("//aspNetCore")
+    if (-not $aspNetCore -or $aspNetCore.GetAttribute("hostingModel") -ne "inprocess") {
+        throw "Published web.config must configure AspNetCoreModuleV2 with hostingModel='inprocess'."
+    }
+    if (-not (Test-Path $sqlOut) -or (Get-Item $sqlOut).Length -lt 512) {
+        throw "Generated EF Core migration script is missing or unexpectedly empty."
     }
 
     Write-Host ""

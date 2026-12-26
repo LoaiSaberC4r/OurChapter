@@ -11,10 +11,24 @@ using OurChapter.Infrastructure;
 using OurChapter.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
+var externalConfigPath = Environment.GetEnvironmentVariable("OURCHAPTER_CONFIG_FILE")
+    ?? builder.Configuration["Configuration:ExternalFile"];
+if (!string.IsNullOrWhiteSpace(externalConfigPath))
+{
+    var resolvedExternal = Path.GetFullPath(externalConfigPath.Trim());
+    if (!File.Exists(resolvedExternal))
+        throw new InvalidOperationException("Configured external configuration file does not exist.");
+    builder.Configuration.AddJsonFile(resolvedExternal, optional: false, reloadOnChange: false);
+    builder.Configuration.AddEnvironmentVariables();
+}
 builder.WebHost.ConfigureKestrel(o =>
 {
     o.AddServerHeader = false;
     o.Limits.MaxRequestBodySize = 536_870_912; // 512 MiB ceiling matching IIS requestLimits and ZIP import cap
+});
+builder.Services.Configure<IISServerOptions>(o =>
+{
+    o.MaxRequestBodySize = 536_870_912; // Align IIS in-process limit with web.config and Kestrel
 });
 var services = builder.Services;
 services.AddBackend(builder.Configuration);
@@ -126,6 +140,8 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
     app.UseHttpsRedirection();
 }
+const string SpaCsp =
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 if (spaEnabled)
 {
     app.UseStaticFiles(new StaticFileOptions
@@ -142,6 +158,10 @@ if (spaEnabled)
             else
             {
                 ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            }
+            if (reqPath.Equals("/index.html", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Context.Response.Headers.TryAdd("Content-Security-Policy", SpaCsp);
             }
         }
     });
@@ -221,6 +241,7 @@ if (spaEnabled)
         }
         context.Response.ContentType = "text/html; charset=utf-8";
         context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+        context.Response.Headers.TryAdd("Content-Security-Policy", SpaCsp);
         await context.Response.SendFileAsync(spaIndex, context.RequestAborted);
     }).AllowAnonymous();
 }
