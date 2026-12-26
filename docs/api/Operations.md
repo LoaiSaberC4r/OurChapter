@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 204 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 206 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -110,8 +110,10 @@ The 204 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/categories | Active membership or pending founder | — | 200 CategoryView[] |
 | POST | /api/v1/categories | Active membership or pending founder | CategoryInput | 200 Receipt |
 | PUT | /api/v1/categories/{id} | Active membership or pending founder | CategoryInput (id) | 200 Receipt |
+| GET | /api/v1/categories/{id}/impact | Active membership or pending founder | — (id) | 200 CategoryImpact |
 | POST | /api/v1/categories/{id}/reset | Active membership or pending founder | — (id, version) | 200 Receipt |
 | GET | /api/v1/categories/default-image | Active membership or pending founder | — | 200 image/svg+xml |
+| PUT | /api/v1/categories/reorder | Active membership or pending founder | CategoryReorderInput | 200 CategoryView[] |
 | GET | /api/v1/deleted | Active membership or pending founder | — (offset, kind) | 200 DeletedItem[] |
 | POST | /api/v1/deleted | Active membership or pending founder | RemovalInput | 200 Receipt |
 | POST | /api/v1/deleted/{id}/approve | Active membership or pending founder | — (id, version) | 200 Receipt |
@@ -163,7 +165,7 @@ The 204 operations below are generated from the test host. Parameter names appea
 | PUT | /api/v1/media/uploads/{id} | Owner or authorized member | bytes (id, offset) | 200 UploadState |
 | POST | /api/v1/media/uploads/{id}/retry | Owner or authorized member | — (id) | 200 — |
 | GET | /api/v1/memories | Active membership or pending founder | — (Search, Category, Tag, Location, From, Until, Offset, Limit, View, Creator, Sort, Favorites, Categories, Tags, AllCategories, AllTags, ModifiedFrom, ModifiedUntil, MediaType, Favorite, Book, After) | 200 PageOfMemoryCard |
-| POST | /api/v1/memories | Active membership or pending founder | MemoryContent | 200 Receipt |
+| POST | /api/v1/memories | Active membership or pending founder | MemoryContent (operation) | 200 Receipt |
 | GET | /api/v1/memories/{id} | Active membership or pending founder | — (id) | 200 MemoryView |
 | PUT | /api/v1/memories/{id} | Active membership or pending founder | MemoryContent (id, version) | 200 Receipt |
 | GET | /api/v1/memories/{id}/activities | Active membership or pending founder | — (id, before) | 200 AuditView[] |

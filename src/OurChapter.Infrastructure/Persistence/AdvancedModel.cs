@@ -69,6 +69,17 @@ public sealed partial class OurChapterDbContext
         foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is Memory or MemoryTag or Audit).ToArray())
             entry.State = EntityState.Detached;
     }
+    public async Task<Dictionary<Guid, string>> MemberDisplayNames(Guid space, IEnumerable<Guid> userIds, CancellationToken ct)
+    {
+        var ids = userIds.Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        return await (
+            from m in Members.AsNoTracking()
+            join u in Users.AsNoTracking() on m.UserId equals u.Id
+            where m.SpaceId == space && ids.Contains(m.UserId) && !u.ErasureRequested && u.DisplayName != ""
+            select new { u.Id, u.DisplayName }
+        ).ToDictionaryAsync(x => x.Id, x => x.DisplayName, ct);
+    }
     public DbSet<Operation> Operations => Set<Operation>();
     public DbSet<OperationItem> OperationItems => Set<OperationItem>();
     public DbSet<Artifact> Artifacts => Set<Artifact>();

@@ -3,22 +3,62 @@ using OurChapter.Application.Publishing;
 namespace OurChapter.Application.Governance;
 
 public sealed record RemovalInput(string Kind, Guid Target, int Version, Guid? Replacement = null);
-public sealed record DeletedItem(Guid Id, Guid Target, string Kind, string State, DateTimeOffset Due, int Version, Guid? ProposedBy = null, Guid? Requester = null, string? Mime = null, string? MediaKind = null, long? Size = null, bool? Voice = null);
+public sealed record DeletedItem(Guid Id, Guid Target, string Kind, string State, DateTimeOffset Due, int Version, Guid? ProposedBy = null, Guid? Requester = null, string? Mime = null, string? MediaKind = null, long? Size = null, bool? Voice = null, string? Title = null, DateOnly? MemoryDate = null);
 public sealed record Dependencies(bool CouplePhoto, Guid[] Memories, Guid[] Categories, Guid[] Books);
 public sealed record PrivacyInput(string Kind, Guid Target, int? WithdrawUploadVersion = null);
 public sealed record PrivacyResult(Guid Id, DateTimeOffset At, string State);
 public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvider time) : ISlice
 {
-    public Task<List<DeletedItem>> Deleted(int offset, CancellationToken ct, string? kind = null)
+    public async Task<List<DeletedItem>> Deleted(int offset, CancellationToken ct, string? kind = null)
     {
         Require(kind is null or "" or "media" or "memory" or "category" or "book" or "space");
-        return (
-            from d in db.Deletions.AsNoTracking()
-            where d.SpaceId == actor.Space && !d.Closed && (string.IsNullOrEmpty(kind) || d.Kind == kind)
-            join a in db.Assets.AsNoTracking() on d.Target equals a.Id into assets
-            from asset in assets.Where(x => d.Kind == "media" && x.SpaceId == actor.Space).DefaultIfEmpty()
-            orderby d.Due, d.Id
-            select new DeletedItem(
+        var rows = await db.Deletions.AsNoTracking()
+            .Where(d => d.SpaceId == actor.Space && !d.Closed && (string.IsNullOrEmpty(kind) || d.Kind == kind))
+            .OrderBy(d => d.Due).ThenBy(d => d.Id)
+            .Skip(Math.Max(offset, 0)).Take(50)
+            .ToListAsync(ct);
+        if (rows.Count == 0) return [];
+
+        var mediaIds = rows.Where(x => x.Kind == "media").Select(x => x.Target).Distinct().ToArray();
+        var memoryIds = rows.Where(x => x.Kind == "memory").Select(x => x.Target).Distinct().ToArray();
+        var categoryIds = rows.Where(x => x.Kind == "category").Select(x => x.Target).Distinct().ToArray();
+        var bookIds = rows.Where(x => x.Kind == "book").Select(x => x.Target).Distinct().ToArray();
+
+        var assets = mediaIds.Length == 0
+            ? []
+            : await db.Assets.AsNoTracking()
+                .Where(x => x.SpaceId == actor.Space && mediaIds.Contains(x.Id))
+                .Select(x => new { x.Id, x.Mime, x.Kind, x.Size, x.Voice })
+                .ToDictionaryAsync(x => x.Id, ct);
+        var memories = memoryIds.Length == 0
+            ? []
+            : await db.Memories.AsNoTracking()
+                .Where(x => x.SpaceId == actor.Space && memoryIds.Contains(x.Id))
+                .Select(x => new { x.Id, x.Title, x.Date })
+                .ToDictionaryAsync(x => x.Id, ct);
+        var isArabic = actor.Language == "ar";
+        var categories = categoryIds.Length == 0
+            ? []
+            : await db.Categories.AsNoTracking()
+                .Where(x => x.SpaceId == actor.Space && categoryIds.Contains(x.Id))
+                .Select(x => new { x.Id, Name = isArabic ? x.Arabic ?? x.Name : x.Name })
+                .ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+        var books = bookIds.Length == 0
+            ? []
+            : await db.Books.AsNoTracking()
+                .Where(x => x.SpaceId == actor.Space && bookIds.Contains(x.Id))
+                .Select(x => new { x.Id, x.Title })
+                .ToDictionaryAsync(x => x.Id, x => x.Title, ct);
+
+        return rows.Select(d =>
+        {
+            var asset = d.Kind == "media" ? assets.GetValueOrDefault(d.Target) : null;
+            var memory = d.Kind == "memory" ? memories.GetValueOrDefault(d.Target) : null;
+            var title = memory != null ? memory.Title
+                : d.Kind == "category" ? categories.GetValueOrDefault(d.Target)
+                : d.Kind == "book" ? books.GetValueOrDefault(d.Target)
+                : null;
+            return new DeletedItem(
                 d.Id,
                 d.Target,
                 d.Kind,
@@ -27,11 +67,13 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
                 d.Version,
                 d.ProposedBy,
                 d.Requester,
-                asset == null ? null : asset.Mime,
-                asset == null ? null : asset.Kind,
-                asset == null ? null : (long?)asset.Size,
-                asset == null ? null : (bool?)asset.Voice)
-        ).Skip(Math.Max(offset, 0)).Take(50).ToListAsync(ct);
+                asset?.Mime,
+                asset?.Kind,
+                asset?.Size,
+                asset?.Voice,
+                title,
+                memory?.Date);
+        }).ToList();
     }
 
     public Task<Receipt> Delete(RemovalInput data, CancellationToken ct) => atomic.Run(() => DeleteCore(data, ct), ct);

@@ -1,6 +1,6 @@
 namespace OurChapter.Application.Library;
 
-public sealed record SaveMemory(Guid? Id, int Version, MemoryContent Content) : ICommand;
+public sealed record SaveMemory(Guid? Id, int Version, MemoryContent Content, Guid? Operation = null) : ICommand;
 public sealed class MemoryValidator : AbstractValidator<SaveMemory>
 {
     public MemoryValidator()
@@ -14,14 +14,23 @@ public sealed record Explore(string? Search = null, Guid? Category = null, strin
     Guid[]? Categories = null, Guid[]? Tags = null, bool AllCategories = false, bool AllTags = false,
     DateTimeOffset? ModifiedFrom = null, DateTimeOffset? ModifiedUntil = null, string? MediaType = null,
     string? Favorite = null, Guid? Book = null, Guid? After = null) : IQuery;
-public sealed record MemoryCard(Guid Id, string Title, DateOnly Date, Guid Primary, string? Location, int Version);
-public sealed record MemoryView(Guid Id, int Version, MemoryContent Content, Guid? Creator = null, Guid? LastEditor = null, DateTimeOffset? Created = null, DateTimeOffset? Updated = null);
+public sealed record CategorySummary(Guid Id, string Name, string? Icon = null, string? Color = null, bool Hidden = false);
+public sealed record MemoryCard(Guid Id, string Title, DateOnly Date, Guid Primary, string? Location, int Version, CategorySummary[]? Categories = null);
+public sealed record MemoryView(Guid Id, int Version, MemoryContent Content, Guid? Creator = null, Guid? LastEditor = null, DateTimeOffset? Created = null, DateTimeOffset? Updated = null,
+    string? CreatorName = null, string? LastEditorName = null, CategorySummary[]? CategorySummaries = null, AssetInfo[]? ExtraMedia = null);
 
-public sealed class Memories(IStore db, Actor actor, TimeProvider clock) : IHandler<SaveMemory, Receipt>, IHandler<Explore, Page<MemoryCard>>
+public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operations operations) : IHandler<SaveMemory, Receipt>, IHandler<Explore, Page<MemoryCard>>
 {
     public IQueryable<Memory> Visible() => db.Memories.Where(x => x.SpaceId == actor.Space && x.Deleted == null);
     public async Task<Receipt> Handle(SaveMemory request, CancellationToken ct)
     {
+        Operation? operationRow = null;
+        if (request.Id == null && request.Operation is Guid opKey)
+        {
+            var (row, replay) = await operations.Start(opKey, "memory", request.Content, ct);
+            if (replay) return new(row.Result!.Value, row.ResultVersion!.Value);
+            operationRow = row;
+        }
         var data = request.Content;
         data.Validate();
         await Assets.RequireReady(db, actor.Space, data.Photos, "photo", ct);
@@ -41,20 +50,65 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock) : IHand
         await TagManager.Sync(db, item, actor.User, clock.GetUtcNow(), ct);
         await Journey.Activity.Partner(db, actor, "memory", item.Id, clock.GetUtcNow(), ct);
         item.Record(actor.User, clock.GetUtcNow(), request.Id == null);
+        operationRow?.Finish(item.Id, item.Version);
         return new(item.Id, item.Version);
     }
     public async Task<MemoryView> Get(Guid id, CancellationToken ct)
     {
+        var isArabic = actor.Language == "ar";
         var x = Found(await Visible().AsNoTracking().Include(x => x.Categories).Include(x => x.Photos).SingleOrDefaultAsync(x => x.Id == id, ct));
-        return new(x.Id, x.Version, new(x.Title, x.Date, x.Photos.OrderBy(p => p.Position).ThenBy(p => p.AssetId).Select(p => p.AssetId).ToArray(), x.Categories.Select(c => c.CategoryId).ToArray(), x.Primary, x.Description, x.Location, x.Tags, x.Extras, x.Links), x.Creator, x.LastEditor, x.Created, x.Updated);
+        var categoryIds = x.Categories.Select(c => c.CategoryId).Distinct().ToArray();
+        var categorySummaries = categoryIds.Length == 0
+            ? []
+            : await db.Categories.AsNoTracking()
+                .Where(c => c.SpaceId == actor.Space && c.Deleted == null && categoryIds.Contains(c.Id))
+                .OrderBy(c => c.Position).ThenBy(c => c.Id)
+                .Select(c => new CategorySummary(c.Id, isArabic ? c.Arabic ?? c.Name : c.Name, c.Icon, c.Color, c.Hidden))
+                .ToArrayAsync(ct);
+        var extraIds = x.Extras.Distinct().ToArray();
+        AssetInfo[] extraMedia = [];
+        if (extraIds.Length > 0)
+        {
+            var foundExtras = await db.Assets.AsNoTracking()
+                .Where(a => a.SpaceId == actor.Space && a.Scope == "shared" && a.State == "ready" && a.Deleted == null && extraIds.Contains(a.Id))
+                .Select(a => new AssetInfo(a.Id, a.Scope, a.Mime, a.Kind, a.Size, a.Width, a.Height, a.Version, a.Seconds, a.Voice, a.Captured, a.Created))
+                .ToDictionaryAsync(a => a.Id, ct);
+            extraMedia = x.Extras.Where(foundExtras.ContainsKey).Select(e => foundExtras[e]).ToArray();
+        }
+        var actorIds = new[] { x.Creator, x.LastEditor }.OfType<Guid>().Distinct().ToArray();
+        var names = await db.MemberDisplayNames(actor.Space, actorIds, ct);
+        return new(
+            x.Id,
+            x.Version,
+            new(x.Title, x.Date, x.Photos.OrderBy(p => p.Position).ThenBy(p => p.AssetId).Select(p => p.AssetId).ToArray(),
+                x.Categories.Select(c => c.CategoryId).ToArray(), x.Primary, x.Description, x.Location, x.Tags, x.Extras, x.Links),
+            x.Creator,
+            x.LastEditor,
+            x.Created,
+            x.Updated,
+            x.Creator is Guid creatorId ? names.GetValueOrDefault(creatorId) : null,
+            x.LastEditor is Guid editorId ? names.GetValueOrDefault(editorId) : null,
+            categorySummaries,
+            extraMedia);
     }
     public async Task<Page<MemoryCard>> Handle(Explore filter, CancellationToken ct)
     {
         Require(filter.Offset >= 0 && filter.Limit is >= 1 and <= 100 && filter.View is "gallery" or "timeline" or "category" or "book");
-        var q = Visible();
-        if (filter.Search != null) q = q.Where(x => x.Title.Contains(filter.Search) || x.Description != null && x.Description.Contains(filter.Search));
-        if (filter.Location != null) q = q.Where(x => x.Location == filter.Location);
-        if (filter.Tag != null) q = q.Where(x => x.Tags.Contains(filter.Tag));
+        var q = Visible().AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(filter.Search))
+        {
+            var term = filter.Search.Trim();
+            q = q.Where(x => x.Title.Contains(term) || x.Description != null && x.Description.Contains(term));
+        }
+        if (!string.IsNullOrWhiteSpace(filter.Location)) q = q.Where(x => x.Location == filter.Location.Trim());
+        if (!string.IsNullOrWhiteSpace(filter.Tag))
+        {
+            var tag = filter.Tag.Trim();
+            var tagKey = SearchText.Key(tag);
+            q = q.Where(x => x.Tags.Contains(tag) ||
+                (tagKey.Length > 0 && db.MemoryTags.Any(mt => mt.SpaceId == actor.Space && mt.MemoryId == x.Id &&
+                    db.Tags.Any(t => t.SpaceId == actor.Space && t.Id == mt.TagId && t.Normalized == tagKey))));
+        }
         if (filter.Creator != null) q = q.Where(x => x.Creator == filter.Creator);
         if (filter.Favorites) q = q.Where(x => db.Interactions.Any(i => i.SpaceId == actor.Space && i.Resource == "memory" && i.Target == x.Id &&
             (i.Kind == "shared-favorite" || i.Kind == "favorite" && i.UserId == actor.User)));
@@ -114,6 +168,24 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock) : IHand
         var stable = filter.View != "book" && filter.Sort is null or "newest" ? ordered.ThenByDescending(x => x.Id) : ordered.ThenBy(x => x.Id);
         var rows = await stable
             .Skip(filter.Offset).Take(filter.Limit).Select(x => new MemoryCard(x.Id, x.Title, x.Date, x.Primary, x.Location, x.Version)).ToListAsync(ct);
+        if (rows.Count > 0)
+        {
+            var isArabic = actor.Language == "ar";
+            var memoryIds = rows.Select(x => x.Id).ToArray();
+            var categoryRows = await (
+                from m in db.Memories.AsNoTracking()
+                where m.SpaceId == actor.Space && memoryIds.Contains(m.Id)
+                from mc in m.Categories
+                join c in db.Categories.AsNoTracking() on mc.CategoryId equals c.Id
+                where c.SpaceId == actor.Space && c.Deleted == null
+                orderby c.Position, c.Id
+                select new { mc.MemoryId, c.Id, Name = isArabic ? c.Arabic ?? c.Name : c.Name, c.Icon, c.Color, c.Hidden }
+            ).ToListAsync(ct);
+            var byMemory = categoryRows
+                .GroupBy(x => x.MemoryId)
+                .ToDictionary(g => g.Key, g => g.Select(x => new CategorySummary(x.Id, x.Name, x.Icon, x.Color, x.Hidden)).ToArray());
+            rows = rows.Select(r => r with { Categories = byMemory.GetValueOrDefault(r.Id) ?? [] }).ToList();
+        }
         return new(rows, filter.Offset, filter.Limit);
     }
 }
