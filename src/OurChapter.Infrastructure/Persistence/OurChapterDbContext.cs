@@ -31,7 +31,7 @@ public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbCon
                 entry.Entity.Created ??= (clock ?? TimeProvider.System).GetUtcNow();
             if (actor?.Tenant is Guid space && actor.Session != Guid.Empty)
             {
-                foreach (var entry in ChangeTracker.Entries<Interaction>().Where(x => x.State is EntityState.Added or EntityState.Deleted).ToList())
+                foreach (var entry in ChangeTracker.Entries<Interaction>().Where(x => x.State is EntityState.Added or EntityState.Modified or EntityState.Deleted).ToList())
                 {
                     var i = entry.Entity;
                     var prefix = i.Kind == "favorite" ? "person" : "shared";

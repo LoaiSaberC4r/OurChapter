@@ -663,6 +663,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("Body")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateTimeOffset?>("Edited")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -687,13 +690,19 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("UserId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
                     b.HasKey("Id");
 
                     b.HasIndex("SpaceId", "Target", "At");
 
                     b.HasIndex("SpaceId", "Target", "Kind", "Owner")
                         .IsUnique()
-                        .HasFilter("[Kind] IN ('favorite','shared-favorite')");
+                        .HasFilter("[Kind] IN ('favorite','shared-favorite','reaction')");
 
                     b.ToTable("Interactions", "collaboration");
                 });
@@ -792,6 +801,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("LastEditor")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("float");
+
                     b.PrimitiveCollection<string>("Links")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -802,6 +814,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<string>("LocationKey")
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("float");
 
                     b.Property<string>("PhotoKind")
                         .ValueGeneratedOnAddOrUpdate()

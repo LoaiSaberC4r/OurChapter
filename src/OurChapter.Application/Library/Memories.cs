@@ -15,9 +15,13 @@ public sealed record Explore(string? Search = null, Guid? Category = null, strin
     DateTimeOffset? ModifiedFrom = null, DateTimeOffset? ModifiedUntil = null, string? MediaType = null,
     string? Favorite = null, Guid? Book = null, Guid? After = null) : IQuery;
 public sealed record CategorySummary(Guid Id, string Name, string? Icon = null, string? Color = null, bool Hidden = false);
-public sealed record MemoryCard(Guid Id, string Title, DateOnly Date, Guid Primary, string? Location, int Version, CategorySummary[]? Categories = null);
+public sealed record Engagement(Guid? Personal, Guid? Shared, Guid? ReactionId, int? ReactionVersion,
+    string? Reaction, int Comments, Dictionary<string, int> Reactions);
+public sealed record MemoryCard(Guid Id, string Title, DateOnly Date, Guid Primary, string? Location, int Version, CategorySummary[]? Categories = null,
+    Engagement? Social = null, string? Description = null, Guid[]? Extras = null, string[]? Links = null,
+    double? Latitude = null, double? Longitude = null);
 public sealed record MemoryView(Guid Id, int Version, MemoryContent Content, Guid? Creator = null, Guid? LastEditor = null, DateTimeOffset? Created = null, DateTimeOffset? Updated = null,
-    string? CreatorName = null, string? LastEditorName = null, CategorySummary[]? CategorySummaries = null, AssetInfo[]? ExtraMedia = null);
+    string? CreatorName = null, string? LastEditorName = null, CategorySummary[]? CategorySummaries = null, AssetInfo[]? ExtraMedia = null, Engagement? Social = null);
 
 public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operations operations) : IHandler<SaveMemory, Receipt>, IHandler<Explore, Page<MemoryCard>>
 {
@@ -81,7 +85,7 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operati
             x.Id,
             x.Version,
             new(x.Title, x.Date, x.Photos.OrderBy(p => p.Position).ThenBy(p => p.AssetId).Select(p => p.AssetId).ToArray(),
-                x.Categories.Select(c => c.CategoryId).ToArray(), x.Primary, x.Description, x.Location, x.Tags, x.Extras, x.Links),
+                x.Categories.Select(c => c.CategoryId).ToArray(), x.Primary, x.Description, x.Location, x.Tags, x.Extras, x.Links, x.Latitude, x.Longitude),
             x.Creator,
             x.LastEditor,
             x.Created,
@@ -89,11 +93,32 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operati
             x.Creator is Guid creatorId ? names.GetValueOrDefault(creatorId) : null,
             x.LastEditor is Guid editorId ? names.GetValueOrDefault(editorId) : null,
             categorySummaries,
-            extraMedia);
+            extraMedia, (await Summaries([id], ct))[id]);
+    }
+
+    private async Task<Dictionary<Guid, Engagement>> Summaries(Guid[] ids, CancellationToken ct)
+    {
+        var rows = db.Interactions.AsNoTracking().Where(i => i.SpaceId == actor.Space && i.Resource == "memory" &&
+            ids.Contains(i.Target) && (i.Kind != "favorite" || i.UserId == actor.User));
+        var counts = await rows.Where(i => i.Kind == "comment" && i.Body != null)
+            .GroupBy(i => i.Target).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+        var badges = (await rows.Where(i => i.Kind != "comment")
+            .Select(i => new { i.Target, i.Kind, i.Id, i.Body, i.UserId, i.Version }).ToListAsync(ct)).ToLookup(i => i.Target);
+        return ids.ToDictionary(id => id, id =>
+        {
+            var group = badges[id];
+            var reactions = group.Where(i => i.Kind == "reaction" && i.Body != null).ToArray();
+            var mine = reactions.FirstOrDefault(i => i.UserId == actor.User);
+            return new Engagement(group.FirstOrDefault(i => i.Kind == "favorite")?.Id,
+                group.FirstOrDefault(i => i.Kind == "shared-favorite")?.Id, mine?.Id, mine?.Version, mine?.Body,
+                counts.GetValueOrDefault(id), reactions.GroupBy(i => i.Body!).ToDictionary(g => g.Key, g => g.Count()));
+        });
     }
     public async Task<Page<MemoryCard>> Handle(Explore filter, CancellationToken ct)
     {
         Require(filter.Offset >= 0 && filter.Limit is >= 1 and <= 100 && filter.View is "gallery" or "timeline" or "category" or "book");
+        Require(!(filter.From > filter.Until || filter.ModifiedFrom > filter.ModifiedUntil), "range.invalid");
+        Require(filter.MediaType is null or "photo" or "audio" or "video" or "attachment" or "voice");
         var q = Visible().AsNoTracking();
         if (!string.IsNullOrWhiteSpace(filter.Search))
         {
@@ -141,7 +166,7 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operati
         }
         if (filter.MediaType != null && filter.MediaType != "photo")
             q = q.Where(x => db.Assets.Any(a => a.SpaceId == actor.Space && a.Scope == "shared" && a.State == "ready" &&
-                a.Deleted == null && a.Kind == filter.MediaType && x.Extras.Contains(a.Id)));
+                a.Deleted == null && (filter.MediaType == "voice" ? a.Voice : a.Kind == filter.MediaType) && x.Extras.Contains(a.Id)));
         if (filter.Book.HasValue)
         {
             var json = Found(await db.Books.Where(b => b.Id == filter.Book && b.SpaceId == actor.Space && b.Deleted == null)
@@ -167,7 +192,9 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operati
         };
         var stable = filter.View != "book" && filter.Sort is null or "newest" ? ordered.ThenByDescending(x => x.Id) : ordered.ThenBy(x => x.Id);
         var rows = await stable
-            .Skip(filter.Offset).Take(filter.Limit).Select(x => new MemoryCard(x.Id, x.Title, x.Date, x.Primary, x.Location, x.Version)).ToListAsync(ct);
+            .Skip(filter.Offset).Take(filter.Limit).Select(x => new MemoryCard(x.Id, x.Title, x.Date, x.Primary, x.Location, x.Version,
+                null, null, filter.View == "book" ? x.Description : null, filter.View == "book" ? x.Extras : null,
+                filter.View == "book" ? x.Links : null, x.Latitude, x.Longitude)).ToListAsync(ct);
         if (rows.Count > 0)
         {
             var isArabic = actor.Language == "ar";
@@ -177,14 +204,15 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operati
                 where m.SpaceId == actor.Space && memoryIds.Contains(m.Id)
                 from mc in m.Categories
                 join c in db.Categories.AsNoTracking() on mc.CategoryId equals c.Id
-                where c.SpaceId == actor.Space && c.Deleted == null
+                where c.SpaceId == actor.Space && c.Deleted == null && m.Deleted == null
                 orderby c.Position, c.Id
                 select new { mc.MemoryId, c.Id, Name = isArabic ? c.Arabic ?? c.Name : c.Name, c.Icon, c.Color, c.Hidden }
             ).ToListAsync(ct);
             var byMemory = categoryRows
                 .GroupBy(x => x.MemoryId)
                 .ToDictionary(g => g.Key, g => g.Select(x => new CategorySummary(x.Id, x.Name, x.Icon, x.Color, x.Hidden)).ToArray());
-            rows = rows.Select(r => r with { Categories = byMemory.GetValueOrDefault(r.Id) ?? [] }).ToList();
+            var summaries = await Summaries(memoryIds, ct);
+            rows = rows.Select(r => r with { Social = summaries[r.Id], Categories = byMemory.GetValueOrDefault(r.Id) ?? [] }).ToList();
         }
         return new(rows, filter.Offset, filter.Limit);
     }

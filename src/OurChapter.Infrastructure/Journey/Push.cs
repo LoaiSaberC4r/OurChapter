@@ -12,6 +12,10 @@ public sealed class Subscription : Entity
 }
 internal sealed class Push(OurChapterDbContext db, Actor actor, IDataProtectionProvider provider, Tokens tokens, IConfiguration config) : IPush
 {
+    public PushConfiguration Configuration() => new(
+        config.GetSection("Push:AllowedHosts").GetChildren().Any() &&
+        !string.IsNullOrWhiteSpace(config["Push:PrivateKey"]) && !string.IsNullOrWhiteSpace(config["Push:Subject"])
+            ? config["Push:PublicKey"] : null);
     public async Task<Receipt> OptIn(Subscribe input, CancellationToken ct)
     {
         var allowed = config.GetSection("Push:AllowedHosts").Get<string[]>() ?? [];

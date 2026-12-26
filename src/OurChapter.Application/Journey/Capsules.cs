@@ -2,7 +2,7 @@ using OurChapter.Application.Library;
 namespace OurChapter.Application.Journey;
 
 public sealed record DraftCapsule(string Title, string? Description, Guid Recipient, DateTimeOffset Opens, Payload Content, bool Both = false, int Version = 0);
-public sealed record CapsuleView(Guid Id, string Title, string? Description, Guid Recipient, DateTimeOffset Opens, bool Sealed, int Version, bool Both);
+public sealed record CapsuleView(Guid Id, string Title, string? Description, Guid Recipient, DateTimeOffset Opens, bool Sealed, int Version, bool Both, Guid Author, bool Available);
 public sealed class Capsules(IStore db, Actor actor, TimeProvider time, IObjects storage, IAtomic atomic) : ISlice
 {
     public Task<Receipt> Draft(DraftCapsule data, CancellationToken ct, Guid? id = null) => atomic.Run(async () =>
@@ -29,8 +29,9 @@ public sealed class Capsules(IStore db, Actor actor, TimeProvider time, IObjects
         }
         return new Receipt(item.Id, item.Version);
     }, ct);
-    public Task<List<CapsuleView>> List(CancellationToken ct) => db.Capsules.Where(x => x.SpaceId == actor.Space && (x.Author == actor.User || x.Sealed && x.Recipient == actor.User))
-        .OrderBy(x => x.Opens).Take(100).Select(x => new CapsuleView(x.Id, x.Title, x.Description, x.Recipient, x.Opens, x.Sealed, x.Version, x.Both)).ToListAsync(ct);
+    public Task<List<CapsuleView>> List(CancellationToken ct, int offset = 0) => db.Capsules.Where(x => x.SpaceId == actor.Space && (x.Author == actor.User || x.Sealed && x.Recipient == actor.User))
+        .OrderBy(x => x.Opens).ThenBy(x => x.Id).Skip(Math.Max(0, offset)).Take(100).Select(x => new CapsuleView(x.Id, x.Title, x.Description, x.Recipient, x.Opens, x.Sealed, x.Version, x.Both, x.Author,
+            x.Sealed && x.Opens <= time.GetUtcNow() && (x.Both || x.Recipient == actor.User))).ToListAsync(ct);
     public Task Seal(Guid id, int version, CancellationToken ct) => atomic.Run(async () =>
     {
         var item = Found(await db.Capsules.SingleOrDefaultAsync(x => x.Id == id && x.SpaceId == actor.Space && x.Author == actor.User, ct));

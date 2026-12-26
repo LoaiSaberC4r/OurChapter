@@ -26,12 +26,14 @@ internal sealed class SharedActivity(OurChapterDbContext db, Actor actor) : ISha
         }
         var ar = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar";
         var rows = await q.OrderByDescending(x => x.At).ThenByDescending(x => x.Id).Skip(Math.Max(0, offset)).Take(50).ToListAsync(ct);
+        var names = await db.MemberDisplayNames(actor.Space, rows.Select(x => x.UserId), ct);
         return rows.Select(x =>
         {
             var code = x.Action[40..];
             var verb = code.Split('.')[^1];
             var label = verb switch
             {
+                "deleted" => ar ? "تم الحذف" : "Deleted",
                 "created" => ar ? "تم الإنشاء" : "Created",
                 "restored" => ar ? "تمت الاستعادة" : "Restored",
                 "comment" => ar ? "تعليق" : "Comment",
@@ -39,7 +41,7 @@ internal sealed class SharedActivity(OurChapterDbContext db, Actor actor) : ISha
                 "favorite" or "shared-favorite" => ar ? "تغيير المفضلة" : "Favorite changed",
                 _ => ar ? "تم التحديث" : "Updated"
             };
-            return new AuditView(x.UserId, x.Target, code, x.At, x.Id, x.Fields, x.ResourceVersion, label);
+            return new AuditView(x.UserId, x.Target, code, x.At, x.Id, x.Fields, x.ResourceVersion, label, names.GetValueOrDefault(x.UserId));
         }).ToList();
     }
 }

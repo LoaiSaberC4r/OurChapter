@@ -63,7 +63,7 @@ public sealed class Categories(Actor actor, IStore db, IAtomic atomic) : ISlice
     }
     private async Task<Category> Find(Guid id, CancellationToken ct) => Found(await db.Categories.SingleOrDefaultAsync(x =>
         x.SpaceId == actor.Space && x.Id == id && x.Deleted == null, ct));
-    private async Task EnsureUniqueName(Guid? excludeId, string? english, string? arabic, CancellationToken ct)
+    internal async Task EnsureUniqueName(Guid? excludeId, string? english, string? arabic, CancellationToken ct)
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(english)) keys.Add(SearchText.Key(english));

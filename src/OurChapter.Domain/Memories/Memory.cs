@@ -16,11 +16,17 @@ public abstract class Recoverable : Versioned, ITenant
     }
 }
 public sealed record MemoryContent(string Title, DateOnly Date, Guid[] Photos, Guid[] Categories, Guid? Primary = null,
-    string? Description = null, string? Location = null, string[]? Tags = null, Guid[]? Extras = null, string[]? Links = null)
+    string? Description = null, string? Location = null, string[]? Tags = null, Guid[]? Extras = null, string[]? Links = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    double? Latitude = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    double? Longitude = null)
 {
     public Guid Validate()
     {
         Rule.Text(Title, 200);
+        Rule.Require(Latitude == null && Longitude == null ||
+            Latitude is >= -90 and <= 90 && Longitude is >= -180 and <= 180, "coordinates.invalid");
         Rule.Require(Date != default, "date.required");
         Rule.Require(Photos is { Length: > 0 and <= 100 } && !Photos.Contains(Guid.Empty) && Photos.Distinct().Count() == Photos.Length, "photos.invalid");
         Rule.Require(Categories is { Length: > 0 and <= 100 } && !Categories.Contains(Guid.Empty) && Categories.Distinct().Count() == Categories.Length, "categories.invalid");
@@ -64,6 +70,8 @@ public sealed class Memory : Recoverable
     public DateOnly Date { get; private set; }
     public Guid Primary { get; private set; }
     public string? Description { get; private set; }
+    public double? Latitude { get; private set; }
+    public double? Longitude { get; private set; }
     public string? Location { get; private set; }
     public string[] Tags { get; private set; } = [];
     public string[] Links { get; private set; } = [];
@@ -86,6 +94,8 @@ public sealed class Memory : Recoverable
     private void Apply(MemoryContent data)
     {
         Primary = data.Validate();
+        Latitude = data.Latitude;
+        Longitude = data.Longitude;
         Date = data.Date; Title = data.Title.Trim(); Description = data.Description; Location = data.Location;
         Tags = (data.Tags ?? []).Select(SearchText.Clean).DistinctBy(SearchText.Key).ToArray(); Links = data.Links ?? []; Extras = data.Extras ?? [];
         categories.RemoveAll(x => !data.Categories.Contains(x.CategoryId));

@@ -9,7 +9,7 @@ public interface ISharedActivity
     Task<List<AuditView>> List(int offset, CancellationToken ct, Guid? before = null, bool personal = false, string? type = null, Guid? target = null);
 }
 public sealed record AuditView(Guid UserId, Guid? Target, string Action, DateTimeOffset At,
-    Guid? Id = null, string? Fields = null, int? Version = null, string? Description = null);
+    Guid? Id = null, string? Fields = null, int? Version = null, string? Description = null, string? Author = null);
 public sealed record CoupleInfo(Guid Id, bool Active, bool Restricted, int Members, int Memories, long OriginalBytes);
 public sealed record TicketView(Guid Id, Guid UserId, string Topic, bool Closed, int Version);
 public sealed record ServiceHealth(bool Database, int FailedJobs, int MissingObjects);
