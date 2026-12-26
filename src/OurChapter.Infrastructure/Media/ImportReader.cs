@@ -29,7 +29,7 @@ internal sealed class ReversalJob(IServiceScopeFactory scopes, OurChapterDbConte
     public override string Kind => "reverse";
 }
 
-internal sealed class ImportReader(IPrivateVolume files, Processor scanner, StorageLimits limits, Operations operations,
+internal sealed class ImportReader(IPrivateVolume files, StorageLimits limits, Operations operations,
     IAtomic atomic, Actor actor, OurChapterDbContext db, TimeProvider clock) : IImportReader
 {
     private sealed record Original(Guid Id, string Path, string Mime, long Size, string? Digest, bool Voice = false);
@@ -137,8 +137,6 @@ internal sealed class ImportReader(IPrivateVolume files, Processor scanner, Stor
                 (total += entry.Length) <= 1_000_000_000, "import.size", 413);
             if (!path.StartsWith("originals/", StringComparison.Ordinal)) Require(path.EndsWith(".json", StringComparison.Ordinal) && entry.Length <= 8_000_000, "import.path");
         }
-        stream.Position = 0;
-        await scanner.Scan(stream, ct);
         var index = Found(entries.GetValueOrDefault("manifest.json"));
         await using var indexStream = await index.OpenAsync(ct);
         var manifest = await Read<Manifest>(indexStream, ct);

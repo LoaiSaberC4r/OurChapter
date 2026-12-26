@@ -1,15 +1,21 @@
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.SignalR;
-using OpenTelemetry.Trace;
 using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
 using OurChapter.Api;
 using OurChapter.Api.Configuration;
 using OurChapter.Infrastructure;
 using OurChapter.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(o =>
+{
+    o.AddServerHeader = false;
+    o.Limits.MaxRequestBodySize = 536_870_912; // 512 MiB ceiling matching IIS requestLimits and ZIP import cap
+});
 var services = builder.Services;
 services.AddBackend(builder.Configuration);
 services.AddOurChapterCors(builder.Configuration);
@@ -63,6 +69,27 @@ services.AddRateLimiter(o =>
 });
 var app = builder.Build();
 _ = app.Services.GetRequiredService<Tokens>();
+if (builder.Configuration.GetValue("Hosting:UseForwardedHeaders", false))
+{
+    var forwarded = new ForwardedHeadersOptions
+    {
+        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+    };
+    app.UseForwardedHeaders(forwarded);
+}
+app.Use(async (context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        var headers = context.Response.Headers;
+        headers.TryAdd("X-Content-Type-Options", "nosniff");
+        headers.TryAdd("Referrer-Policy", "no-referrer");
+        headers.TryAdd("X-Frame-Options", "DENY");
+        headers.TryAdd("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)");
+        return Task.CompletedTask;
+    });
+    await next();
+});
 app.UseRequestLocalization(new RequestLocalizationOptions().AddSupportedCultures("ar", "en").AddSupportedUICultures("ar", "en").SetDefaultCulture("ar"));
 app.Use(async (context, next) =>
 {
@@ -82,8 +109,43 @@ app.Use(async (context, next) =>
     }
 });
 app.UseMiddleware<ProblemMiddleware>();
-app.UseStatusCodePages(c => ProblemMiddleware.Write(c.HttpContext, c.HttpContext.Response.StatusCode, "http." + c.HttpContext.Response.StatusCode));
-if (!app.Environment.IsDevelopment()) app.UseHttpsRedirection();
+
+var webRoot = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+var spaIndex = Path.Combine(webRoot, "index.html");
+var spaEnabled = builder.Configuration.GetValue("Spa:Enabled", true) && File.Exists(spaIndex);
+
+app.UseStatusCodePages(c =>
+{
+    var path = c.HttpContext.Request.Path;
+    if (!spaEnabled || path.StartsWithSegments("/api") || path.StartsWithSegments("/health") || path.StartsWithSegments("/openapi"))
+        return ProblemMiddleware.Write(c.HttpContext, c.HttpContext.Response.StatusCode, "http." + c.HttpContext.Response.StatusCode);
+    return Task.CompletedTask;
+});
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+    app.UseHttpsRedirection();
+}
+if (spaEnabled)
+{
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        OnPrepareResponse = ctx =>
+        {
+            var reqPath = ctx.Context.Request.Path.Value ?? "";
+            if (reqPath.Equals("/index.html", StringComparison.OrdinalIgnoreCase) ||
+                reqPath.Equals("/app-config.json", StringComparison.OrdinalIgnoreCase) ||
+                reqPath.StartsWith("/i18n/", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+            }
+            else
+            {
+                ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            }
+        }
+    });
+}
 app.UseCors(CorsPolicyNames.Default);
 app.UseAuthentication();
 app.UseRateLimiter();
@@ -114,7 +176,8 @@ app.Use(async (context, next) =>
 app.UseAuthorization();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready");
-app.MapOpenApi();
+if (app.Environment.IsDevelopment() || builder.Configuration.GetValue("OpenApi:Enabled", false))
+    app.MapOpenApi();
 var api = app.MapGroup("/api/v1").RequireAuthorization();
 api.MapGet("/locale", (OurChapter.Application.Actor actor, TimeProvider clock) =>
 {
@@ -139,6 +202,29 @@ api.MapHub<BookHub>("/live", o => o.CloseOnAuthenticationExpiration = true);
 api.MapPublishing();
 api.MapJourney();
 api.MapGovernance();
+
+if (spaEnabled)
+{
+    app.MapFallback(async context =>
+    {
+        var path = context.Request.Path;
+        if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
+            path.StartsWithSegments("/api") ||
+            path.StartsWithSegments("/health") ||
+            path.StartsWithSegments("/openapi") ||
+            Path.HasExtension(path.Value))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            if (path.StartsWithSegments("/api"))
+                await ProblemMiddleware.Write(context, StatusCodes.Status404NotFound, "http.404");
+            return;
+        }
+        context.Response.ContentType = "text/html; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+        await context.Response.SendFileAsync(spaIndex, context.RequestAborted);
+    }).AllowAnonymous();
+}
+
 app.Run();
 
 public partial class Program;

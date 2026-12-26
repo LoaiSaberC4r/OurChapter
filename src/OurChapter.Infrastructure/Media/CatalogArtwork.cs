@@ -9,14 +9,12 @@ internal static class CatalogArtwork
 {
     private static void Check(bool ok) => Require(ok, "category.style");
 
-    public static async Task Verify(string uri, Processor scanner, CancellationToken ct)
+    public static void Verify(string uri)
     {
         var png = Convert.FromBase64String(uri["data:image/png;base64,".Length..]);
         try { Decode(png); }
         catch (Exception e) when (e is InvalidDataException or EndOfStreamException)
         { throw new Rule("category.style"); }
-        using var source = new MemoryStream(png, false);
-        await scanner.Scan(source, ct);
     }
 
     private static void Decode(ReadOnlySpan<byte> png)

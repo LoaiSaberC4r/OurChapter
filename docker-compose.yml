@@ -15,12 +15,6 @@ services:
       - "127.0.0.1:14333:1433"
     volumes:
       - sqlserver-data:/var/opt/mssql
-  scanner:
-    build:
-      context: .
-      dockerfile: deploy/Scanner.Dockerfile
-    volumes:
-      - signatures:/var/lib/clamav
   api:
     build:
       context: .
@@ -28,6 +22,7 @@ services:
     environment:
       <<: *backend
       Security__SigningKey: "${OC_SIGNING_KEY:?Set a random base64 key}"
+      Worker__Mode: "${WORKER_MODE:-Standalone}"
     depends_on: [sqlserver]
     ports:
       - "127.0.0.1:5188:8080"
@@ -38,12 +33,12 @@ services:
     build:
       context: .
       dockerfile: deploy/Worker.Dockerfile
-    depends_on: [sqlserver, scanner]
+    depends_on: [sqlserver]
     security_opt:
       - seccomp=./deploy/playwright-seccomp.json
     environment:
       <<: *backend
-      Scanner__Host: scanner
+      Worker__Mode: Standalone
       EmailOutbox__Enabled: "${EMAIL_ENABLED:-false}"
       Smtp__Host: "${SMTP_HOST:-}"
       Smtp__From: "${SMTP_FROM:-}"
@@ -57,4 +52,3 @@ volumes:
   sqlserver-data:
   private:
   keys:
-  signatures:

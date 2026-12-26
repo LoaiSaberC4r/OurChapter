@@ -2,7 +2,7 @@
 
 ## Native hosts
 
-Set ConnectionStrings__Database for a dedicated SQL Server database, Storage__Root for a private absolute directory, Security__SigningKey for an externally generated base64 key of at least 32 random bytes, and Keys__Path for a shared, access-controlled Data Protection key directory. Never use a web root, repository path or shared public folder for objects or keys. Both processes require the same database, object root and key ring. The signing key is needed by the API. Set PublicOrigin to the canonical HTTPS origin for QR images. Set Scanner__Host and optionally Scanner__Port (3310). The process expects clamd on a trusted private network.
+Set ConnectionStrings__Database for a dedicated SQL Server database, Storage__Root for a private absolute directory, Security__SigningKey for an externally generated base64 key of at least 32 random bytes, and Keys__Path for a shared, access-controlled Data Protection key directory. Never use a web root, repository path or shared public folder for objects or keys. Both processes require the same database, object root and key ring. The signing key is needed by the API. Set PublicOrigin to the canonical HTTPS origin for QR images. Set `Worker__Mode=Embedded` to run background jobs inside the API process (e.g. MonsterASP.NET IIS hosting) or `Worker__Mode=Standalone` with `OurChapter.Worker`. Malware scanning (ClamAV) has been removed; compensating validation controls remain active but do not provide equivalent antivirus coverage.
 
 For native Windows development with an isolated LocalDB instance, use the following after restoring and building as in the README. Keep the same environment in both terminals. Replace the database and filesystem settings with your own when they should persist.
 
@@ -12,7 +12,6 @@ $env:ConnectionStrings__Database='Server=(localdb)\MSSQLLocalDB;Database=OurChap
 $env:Security__SigningKey=[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
 $env:Storage__Root=Join-Path $env:LOCALAPPDATA 'OurChapter/objects'
 $env:Keys__Path=Join-Path $env:LOCALAPPDATA 'OurChapter/keys'
-$env:Scanner__Host='127.0.0.1'
 $env:PublicOrigin='https://localhost:7188'
 $env:Rendering__Browser='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 $env:EmailOutbox__Enabled='false'
@@ -22,7 +21,7 @@ dotnet run --project src/OurChapter.Api -c Release --no-build
 dotnet run --project src/OurChapter.Worker -c Release --no-build
 ```
 
-Install ffprobe and ffmpeg on PATH. Use a sandbox-capable Chromium runtime. For SMTP set EmailOutbox__Enabled=true, Smtp__Host, Smtp__Port, Smtp__From, and optional Smtp__User and Smtp__Password. Delivery requires STARTTLS. Development does not display codes in HTTP or logs. Compose reads .env, whereas native hosts use environment variables and standard .NET configuration. Do not expose clamd externally.
+Install ffprobe and ffmpeg on PATH or configure `Tools__FfmpegPath` and `Tools__FfprobePath`. Use a sandbox-capable Chromium runtime (`Tools__ChromiumPath` or `Rendering__Browser`). For SMTP set EmailOutbox__Enabled=true, Smtp__Host, Smtp__Port, Smtp__Security (`StartTls` or `SslOnConnect`), Smtp__From, and optional Smtp__User and Smtp__Password. Development does not display codes in HTTP or logs. Compose reads .env, whereas native hosts use environment variables and standard .NET configuration.
 
 ## Chromium process isolation
 
@@ -49,7 +48,7 @@ Generate and review the [idempotent SQL script](../database/Schema.md) for the i
 
 ## Production startup safeguards
 
-Production hosts require absolute disjoint paths, a configured scanner and HTTPS public origin, encrypted SQL transport with a trusted certificate, SQL database encryption and `Keys__CertificateThumbprint` for the shared key ring. When backups are configured, supply an independent `Backup__CertificateThumbprint`. Install the certificates with access to their private keys for the service accounts. Keep prior certificates for existing protected keys. Verify encryption and permissions on the actual object, staging, exchange and key volumes before setting `Storage__EncryptedVolumes=true`. This is an operator confirmation. The application checks the SQL encryption flag directly. SMTP configuration is required when the outbox is enabled.
+Production hosts require absolute disjoint private paths outside `wwwroot`, an HTTPS public origin, encrypted SQL transport with a trusted certificate, SQL database encryption (`Database__AtRestEncryption=SqlTde` by default, or explicit `ProviderManaged` with `Database__ProviderManagedEncryptionConfirmed=true`), and Data Protection certificate protection (`Keys__CertificateThumbprint` or `Keys__CertificatePath` + `Keys__CertificatePassword`). When self-managed backups are configured (`Backup__Mode=SelfManagedSql`), supply an independent backup certificate. Verify encryption and permissions on the actual object, staging, exchange and key volumes before setting `Storage__EncryptedVolumes=true`. SMTP configuration with TLS is required when the outbox is enabled. See [MonsterASP.NET Premium Single deployment runbook](../deployment/monsterasp-premium-single.md).
 
 ## Worker, recovery and maintenance
 
@@ -89,9 +88,6 @@ $env:OC_BROWSER = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 $env:OC_MEDIA_FIXTURES = Join-Path $work.FullName 'fixtures'
 $env:OC_REPORT_DIR = (New-Item -ItemType Directory -Path (Join-Path $work.FullName 'reports')).FullName
 $env:OC_OPENAPI = Join-Path $env:OC_REPORT_DIR 'openapi-v1.json'
-$env:OC_SCANNER = '127.0.0.1'
-$env:OC_SCANNER_PORT = '13311'
-$env:Scanner__Port = $env:OC_SCANNER_PORT
 $env:OC_BACKUP_CHECK = '1'
 $env:OC_TEST_COMPOSE_PROJECT = 'oc004check'
 $env:EMAIL_ENABLED = 'false'
@@ -100,14 +96,8 @@ $env:MSSQL_SA_PASSWORD = [Convert]::ToHexString([Security.Cryptography.RandomNum
 $env:OC_SIGNING_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
 python scripts/media-fixtures.py $env:OC_MEDIA_FIXTURES --large
 docker compose -p $env:OC_TEST_COMPOSE_PROJECT config --quiet
-docker compose -p $env:OC_TEST_COMPOSE_PROJECT build api worker scanner
-$scanner = docker run --rm -d -p "127.0.0.1:$($env:OC_SCANNER_PORT):3310" "$($env:OC_TEST_COMPOSE_PROJECT)-scanner"
+docker compose -p $env:OC_TEST_COMPOSE_PROJECT build api worker
 try {
-    for ($i = 0; $i -lt 60; $i++) {
-        if ((docker inspect -f '{{.State.Health.Status}}' $scanner) -eq 'healthy') {break}
-        Start-Sleep -Seconds 3
-    }
-    if ($i -eq 60) {throw 'Scanner unavailable'}
     $results = Join-Path $work.FullName 'results'
     dotnet test OurChapter.sln -c Release --no-build --logger trx --results-directory $results
     python scripts/check-results.py $results
@@ -118,7 +108,6 @@ try {
         dotnet test tests/OurChapter.IntegrationTests -c Release --no-build --filter FullyQualifiedName~WorkerProcessDeath --logger trx --results-directory "$results/recovery-$run"
     }
 } finally {
-    docker stop $scanner
     docker compose -p $env:OC_TEST_COMPOSE_PROJECT down --volumes
 }
 ```
@@ -127,7 +116,7 @@ Reserve a fresh Compose project name. Cleanup removes that test project's volume
 
 The full gate requires all four TRX files, no skipped cases, all workload reports and the synthetic photo set. Missing prerequisites, missing measurements and P95 at or above 500 ms on regular sample groups fail the check. Retain TRX and sanitized measurements privately. The separate inspection script verifies PDFs and decodes the QR. Keep media, SQL plans, restores and credentials out of Git. A run without OC_* prerequisites or the faster scripts/verify.ps1 is useful during development and leaves release checks outstanding.
 
-The scanner allows 512 MiB streams and individual files, 1024 MiB total scan size and 480,000 ms to scan. Keep AlertExceedsMax enabled. An incomplete scan must withhold the object. The 500,000,000-byte MP4 test uses container padding to measure transport and scanner limits separately from duration. Keep these settings aligned with Storage__PhotoBytes, VideoBytes, AudioBytes, AttachmentBytes, VoiceSeconds, ChunkBytes and Batch. Storage__IdleHours defaults to 48. The operator storage check visits 250 objects at a time.
+The 500,000,000-byte MP4 test uses container padding to measure transport and file-size limits separately from duration. Keep these settings aligned with Storage__PhotoBytes, VideoBytes, AudioBytes, AttachmentBytes, VoiceSeconds, ChunkBytes, QuotaBytes, ReserveFreeBytes and Batch. Storage__IdleHours defaults to 48 (12 recommended in low-resource hosting). The operator storage check visits 250 objects at a time.
 
 Collect the OurChapter meter and activity source through an approved OpenTelemetry exporter. jobs.processed counts attempts by kind and outcome. jobs.duration and jobs.queue.delay are in seconds. Queue delay measures creation to first claim, including scheduled waiting. jobs.retries counts subsequent claims. Use correlation IDs for troubleshooting and never add payloads, tokens, identifiers or file paths as metric dimensions. Configure collector access, retention and alerts separately.
 

@@ -26,9 +26,21 @@ internal static class Attachment
             return;
         }
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read, true);
-        Require(zip.Entries.Count <= 4096 && zip.Entries.Sum(e => e.Length) <= 256_000_000 &&
-            zip.GetEntry("[Content_Types].xml") != null && zip.GetEntry("_rels/.rels") != null &&
-            !zip.Entries.Any(e => e.FullName.EndsWith("vbaProject.bin", StringComparison.OrdinalIgnoreCase)), "media.signature");
+        Require(zip.Entries.Count is > 0 and <= 4096, "media.signature");
+        long expanded = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in zip.Entries)
+        {
+            var path = entry.FullName;
+            Require(path.Length is > 0 and <= 260 && !path.Any(c => char.IsControl(c) || c is ':' or '\\') &&
+                path.Split('/').All(p => p is not ("" or "." or "..")) && !entry.IsEncrypted &&
+                !path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                !path.EndsWith("vbaProject.bin", StringComparison.OrdinalIgnoreCase) &&
+                seen.Add(path), "media.signature");
+            Require(entry.Length <= 64_000_000 && entry.Length <= Math.Max(1, entry.CompressedLength) * 100 &&
+                (expanded += entry.Length) <= 256_000_000, "media.signature");
+        }
+        Require(zip.GetEntry("[Content_Types].xml") != null && zip.GetEntry("_rels/.rels") != null, "media.signature");
         using var content = Found(zip.GetEntry("word/document.xml")).Open();
         using var xml = XmlReader.Create(content, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 64_000_000, XmlResolver = null });
         xml.MoveToContent();

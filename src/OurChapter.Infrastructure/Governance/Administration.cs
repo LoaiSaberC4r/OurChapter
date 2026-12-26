@@ -1,7 +1,7 @@
 using OurChapter.Application.Governance;
 namespace OurChapter.Infrastructure.Governance;
 
-internal sealed class Administration(OurChapterDbContext db, Actor actor, TimeProvider time, Media.StorageMaintenance storage, Media.Processor scanner) : IAdministration
+internal sealed class Administration(OurChapterDbContext db, Actor actor, TimeProvider time, Media.StorageMaintenance storage) : IAdministration
 {
     public Task<List<CoupleInfo>> Couples(int offset, CancellationToken ct) => db.Spaces.AsNoTracking().OrderBy(s => s.Id)
         .Skip(Math.Max(offset, 0)).Take(50).Select(s => new CoupleInfo(s.Id, s.Active, s.Restricted,
@@ -58,7 +58,7 @@ internal sealed class Administration(OurChapterDbContext db, Actor actor, TimePr
             if (data.Kind == "category" && CategoryStyle.Parse(data.Definition).Artwork is string artwork)
             {
                 Require(data.RightsConfirmed, "catalog.rights");
-                await Media.CatalogArtwork.Verify(artwork, scanner, ct);
+                Media.CatalogArtwork.Verify(artwork);
             }
         }
         CatalogItem row;

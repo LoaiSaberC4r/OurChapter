@@ -357,6 +357,10 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UserId", "Scope");
 
+                    b.HasIndex("SpaceId", "Created", "Id")
+                        .IsDescending(false, true, false)
+                        .HasFilter("[Scope] = N'shared' AND [State] = N'ready' AND [Deleted] IS NULL");
+
                     b.HasIndex("SpaceId", "Digest", "Voice")
                         .HasFilter("[Scope] = N'shared' AND [Digest] IS NOT NULL AND [Deleted] IS NULL");
 

@@ -6,6 +6,10 @@ public interface IObjects
     Stream Read(Guid key, string variant);
     void Remove(Guid key, string variant);
 }
+public interface IStorageCapacity
+{
+    Task EnsureAvailable(long additionalBytes, CancellationToken ct);
+}
 public sealed record Upload(string Scope, string Mime, long Size, bool Voice = false, string? Filename = null);
 public sealed record UploadState(Guid Id, long Received, long Size, string State, int Version, Guid? DuplicateOf = null);
 public sealed record AssetInfo(Guid Id, string Scope, string Mime, string Kind, long Size, int Width, int Height, int Version, double? Seconds = null, bool Voice = false, DateTimeOffset? Captured = null, DateTimeOffset? Created = null);
@@ -27,6 +31,8 @@ public sealed class StorageLimits
     public long AttachmentBytes { get; init; } = 50_000_000;
     public int VoiceSeconds { get; init; } = 1800;
     public int IdleHours { get; init; } = 48;
+    public long QuotaBytes { get; init; } = 0;
+    public long ReserveFreeBytes { get; init; } = 0;
     public long Limit(string kind) => Math.Min(MaxBytes, kind switch
     {
         "photo" => PhotoBytes,
@@ -38,7 +44,7 @@ public sealed class StorageLimits
     public int ChunkBytes { get; init; } = 4_194_304;
     public int Batch { get; init; } = 20;
 }
-public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimits limits, TimeProvider time, IAtomic atomic) : ISlice
+public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimits limits, TimeProvider time, IAtomic atomic, IStorageCapacity? capacity = null) : ISlice
 {
     public static async Task RequireReady(IStore db, Guid space, IEnumerable<Guid> values, string? kind, CancellationToken ct)
     {
@@ -48,25 +54,33 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
             (kind == null || x.Kind == kind) && ids.Contains(x.Id), ct);
         Require(count == ids.Length, "media.unavailable", 404);
     }
-    public Task<List<UploadState>> Start(Upload[] items, CancellationToken ct) => atomic.Run(() =>
+    public Task<List<UploadState>> Start(Upload[] items, CancellationToken ct) => atomic.Run(async () =>
     {
         Require(items.Length > 0 && items.Length <= limits.Batch);
         var list = new List<UploadState>();
+        long batchBytes = 0;
+        var staged = new List<Asset>(items.Length);
         foreach (var item in items)
         {
             Require(item != null, "invalid");
             var asset = Asset.Start(actor.User, actor.Tenant, item!.Scope, item.Mime, item.Size, time.GetUtcNow(), item.Voice);
             Require(asset.Size <= limits.Limit(asset.Kind), "media.limit", 413);
+            batchBytes = checked(batchBytes + asset.Size);
             if (item.Filename is { Length: > 0 and <= 255 } name)
             {
                 var match = System.Text.RegularExpressions.Regex.Match(name, @"(?<!\d)(?:19|20)\d\d[-_]?\d\d[-_]?\d\d(?!\d)");
                 if (DateOnly.TryParseExact(match.Value.Replace("-", "").Replace("_", ""), "yyyyMMdd",
                     System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date)) asset.Suggest(date);
             }
+            staged.Add(asset);
+        }
+        if (capacity != null) await capacity.EnsureAvailable(batchBytes, ct);
+        foreach (var asset in staged)
+        {
             db.Assets.Add(asset);
             list.Add(State(asset));
         }
-        return Task.FromResult(list);
+        return list;
     }, ct);
     private static UploadState State(Asset x) => new(x.Id, x.Received, x.Size, x.State, x.Version, x.DuplicateOf);
     public Task Cancel(Guid id, CancellationToken ct) => atomic.Run(async () =>
@@ -161,7 +175,7 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
             var start = new DateTimeOffset(from.Value.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
             q = q.Where(x => (x.Captured ?? x.Created) >= start);
         }
-        if (until.HasValue)
+        if (until.HasValue && until.Value < DateOnly.MaxValue)
         {
             var end = new DateTimeOffset(until.Value.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
             q = q.Where(x => (x.Captured ?? x.Created) < end);
@@ -173,6 +187,7 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
             Require(term.Length <= 200);
             var key = SearchText.Key(term);
             var lower = term.ToLowerInvariant();
+            Guid? parsedId = Guid.TryParse(term, out var idMatch) ? idMatch : null;
             var aliasKind = lower switch
             {
                 "photo" or "photos" or "image" or "images" or "picture" or "صورة" or "صوره" or "صور" => "photo",
@@ -184,23 +199,31 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
             var aliasVoice = lower is "voice" or "recording" or "voice note" or "memo" or "تسجيل" or "تسجيل صوتي" or "صوتي";
             var aliasMime = lower switch
             {
-                "jpg" => "image/jpeg",
+                "jpg" or "jpeg" => "image/jpeg",
+                "png" => "image/png",
+                "webp" => "image/webp",
+                "heic" => "image/heic",
+                "mp4" => "video/mp4",
+                "webm" => "video/webm",
                 "mp3" => "audio/mpeg",
+                "wav" => "audio/wav",
+                "ogg" => "audio/ogg",
+                "aac" => "audio/aac",
                 "mov" => "video/quicktime",
                 "m4a" => "audio/mp4",
+                "pdf" => "application/pdf",
                 "txt" or "text" => "text/plain",
                 "doc" or "docx" or "word" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 _ => (string?)null
             };
             q = q.Where(x =>
+                (parsedId.HasValue && x.Id == parsedId.Value) ||
                 x.Mime.Contains(term) ||
                 x.Kind.Contains(term) ||
                 (key.Length > 0 && EF.Property<string>(x, "MediaKey").Contains(key)) ||
                 (aliasKind != null && x.Kind == aliasKind) ||
                 (aliasVoice && x.Voice) ||
-                (aliasMime != null && x.Mime == aliasMime) ||
-                (x.Metadata != null && x.Metadata.Contains(term)) ||
-                x.Id.ToString().Contains(lower));
+                (aliasMime != null && x.Mime == aliasMime));
         }
 
         var ordered = sort switch

@@ -14,7 +14,7 @@ dotnet restore
 dotnet build -c Release --no-restore
 $env:MSSQL_SA_PASSWORD = [guid]::NewGuid().ToString("N") + 'zA3!'
 $env:OC_SIGNING_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
-docker compose up -d sqlserver scanner
+docker compose up -d sqlserver
 $env:ConnectionStrings__Database = "Server=localhost,14333;Database=OurChapterDev;User Id=sa;Password=$env:MSSQL_SA_PASSWORD;Encrypt=Optional"
 # Wait for SQL Server to accept connections before applying migrations.
 dotnet tool run dotnet-ef database update --project src/OurChapter.Infrastructure --configuration Release --no-build

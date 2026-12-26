@@ -1,6 +1,8 @@
-using System.Text.Json;
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.Json;
 using OurChapter.Application.Library;
+using OurChapter.Infrastructure.Options;
 namespace OurChapter.Infrastructure.Media;
 
 internal sealed class Reconcile(StorageMaintenance storage, OurChapterDbContext db, TimeProvider clock, Access access, IPrivateVolume files) : IJobHandler
@@ -90,7 +92,7 @@ internal sealed class RetirePreviews(OurChapterDbContext db, IPrivateVolume file
 }
 
 internal sealed class Derivatives(OurChapterDbContext db, Operations operations, Actor actor, Access access, IPrivateVolume files,
-    Application.Library.StorageLimits limits, TimeProvider time) : StagedJob(files)
+    Application.Library.StorageLimits limits, TimeProvider time, MediaToolOptions tools, WorkerOptions workerOptions) : StagedJob(files)
 {
     public override string Kind => "derivatives";
     private sealed record Input(Guid id, int version);
@@ -107,10 +109,13 @@ internal sealed class Derivatives(OurChapterDbContext db, Operations operations,
         var asset = await Get(job, ct);
         await using var stream = Files.Read(asset.Id, "original");
         Require(stream.Length == asset.Size && (asset.Digest == null || Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)) == asset.Digest), "media.corrupt");
+        var threads = workerOptions.EffectiveFfmpegThreads.ToString(CultureInfo.InvariantCulture);
+        var workingDir = Processor.ResolveWorkingDirectory(tools, Files.Root);
+        var timeout = TimeSpan.FromSeconds(workerOptions.FfmpegTimeoutSeconds);
         foreach (var (name, size) in new[] { ("small", limits.Small), ("thumb", limits.Thumbnail), ("preview", limits.Preview) })
-            await Processor.Execute("ffmpeg", ["-nostdin", "-threads", "2", "-v", "error", "-protocol_whitelist", "file",
+            await Processor.Execute(tools.ResolveFfmpeg(), ["-nostdin", "-threads", threads, "-v", "error", "-protocol_whitelist", "file",
                 "-i", Files.FilePath(asset.Id, "original"), "-map_metadata", "-1", "-frames:v", "1", "-vf", Inspection.Scale(size),
-                "-c:v", "mjpeg", "-f", "image2", Files.FilePath(Stage(name), "tmp")], ct);
+                "-c:v", "mjpeg", "-f", "image2", Files.FilePath(Stage(name), "tmp")], ct, timeout, workingDir);
     }
     public override async Task<bool> Complete(Job job, CancellationToken ct)
     {

@@ -51,8 +51,8 @@ public sealed partial class Flows
     [Fact]
     public async Task PrivateLibraryWorkflow()
     {
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_SCANNER") == null || Environment.GetEnvironmentVariable("OC_BROWSER") == null,
-            "Opt in with OC_SCANNER, OC_BROWSER and installed FFmpeg");
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null,
+            "Opt in with OC_BROWSER and installed FFmpeg");
         var (alice, _) = await SignedIn(Address());
         var email = Address();
         var (bob, _) = await SignedIn(email);

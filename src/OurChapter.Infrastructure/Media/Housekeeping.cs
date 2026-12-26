@@ -2,6 +2,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using OurChapter.Application.Library;
 using OurChapter.Infrastructure.Journey;
+using OurChapter.Infrastructure.Options;
 namespace OurChapter.Infrastructure.Media;
 
 internal sealed class PartCleanup(OurChapterDbContext db, IObjects files) : IJobHandler
@@ -20,11 +21,11 @@ internal sealed class PartCleanup(OurChapterDbContext db, IObjects files) : IJob
         db.Chunks.RemoveRange(rows);
     }
 }
-internal sealed class Housekeeping(IServiceScopeFactory scopes, TimeProvider time, ILogger<Housekeeping> log) : BackgroundService
+internal sealed class Housekeeping(IServiceScopeFactory scopes, TimeProvider time, WorkerOptions options, ILogger<Housekeeping> log) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(15), time);
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.HousekeepingIntervalMinutes), time);
         do
         {
             try

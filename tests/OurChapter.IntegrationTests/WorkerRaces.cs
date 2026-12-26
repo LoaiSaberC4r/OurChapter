@@ -261,7 +261,6 @@ public sealed partial class Flows
     [InlineData("duplicates")]
     public async Task ProcessingRechecksAccessAndRetainsRetryInput(string action)
     {
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_SCANNER") == null, "Requires scanner and FFmpeg");
         using var c = FreshClient();
         var (_, _, memory) = await WithMemory(c);
         var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAIUlEQVR4nGP8y0AaYCFRPcOoBmIAC1GqkMCoBmIAyaEEAGgAATusqEGCAAAAAElFTkSuQmCC");

@@ -8,7 +8,6 @@ jobs:
     timeout-minutes: 55
     env:
       OC_TEST_COMPOSE_PROJECT: oc004check
-      OC_SCANNER: 127.0.0.1
       OC_BACKUP_CHECK: '1'
       EMAIL_ENABLED: 'false'
       EmailOutbox__Enabled: 'false'
@@ -32,16 +31,15 @@ jobs:
       - run: dotnet build OurChapter.sln -c Release --no-restore
       - run: dotnet tool run dotnet-ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build
       - run: dotnet list OurChapter.sln package --vulnerable --include-transitive --no-restore
-      - name: Build the three disposable hosts
+      - name: Build the disposable API and worker hosts
         run: |
           docker pull mcr.microsoft.com/mssql/server:2022-latest
           export MSSQL_SA_PASSWORD="$(openssl rand -hex 24)Az1!"
           export OC_SIGNING_KEY="$(openssl rand -base64 48)"
           docker compose -p "$OC_TEST_COMPOSE_PROJECT" config --quiet
-          docker compose -p "$OC_TEST_COMPOSE_PROJECT" build api worker scanner
+          docker compose -p "$OC_TEST_COMPOSE_PROJECT" build api worker
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then docker builder prune --all --force; fi
           df -h /
-          docker run -d --rm --name oc-test-scan -p 127.0.0.1:3310:3310 "$OC_TEST_COMPOSE_PROJECT-scanner"
       - name: Install the full test dependencies
         run: |
           sudo apt-get update
@@ -59,18 +57,12 @@ jobs:
             echo "OC_REPORT_DIR=$RUNNER_TEMP/reports"
             echo "OC_OPENAPI=$RUNNER_TEMP/reports/openapi-v1.json"
           } >> "$GITHUB_ENV"
-      - name: Generate synthetic media and check the worker decoder and scanner
+      - name: Generate synthetic media and check the worker decoder
         run: |
           ffmpeg -version
           ffprobe -version
           python scripts/media-fixtures.py "$OC_MEDIA_FIXTURES" --large
           docker run --rm --entrypoint ffmpeg -v "$OC_MEDIA_FIXTURES:/fixtures:ro" "$OC_TEST_COMPOSE_PROJECT-worker" -v error -f mov -i /fixtures/photo.heic -frames:v 1 -f null -
-          for i in {1..60}; do
-            if [ "$(docker inspect -f '{{.State.Health.Status}}' oc-test-scan)" = healthy ]; then exit 0; fi
-            sleep 3
-          done
-          echo "::error::ClamAV did not become healthy in 180 seconds"
-          exit 1
       - name: Run all backend checks
         run: |
           df -h /
@@ -84,12 +76,10 @@ jobs:
           for i in 1 2; do
             dotnet test tests/OurChapter.IntegrationTests -c Release --no-build --filter FullyQualifiedName~WorkerProcessDeath --logger trx --results-directory "results/recovery-$i"
           done
-      - name: Collect synthetic measurements and release disposable services
+      - name: Collect synthetic measurements
         if: always()
         run: |
           mkdir -p results
-          docker inspect -f '{{.State.Health.Status}}' oc-test-scan > results/scanner-health.txt || true
-          docker stop oc-test-scan || true
           if [ -d "$RUNNER_TEMP/reports" ]; then
             find "$RUNNER_TEMP/reports" -maxdepth 1 -name '*.log' -exec cp {} results/ \;
           fi

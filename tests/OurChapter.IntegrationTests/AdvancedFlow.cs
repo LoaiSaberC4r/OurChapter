@@ -114,9 +114,8 @@ public sealed partial class Flows
     }
 
     [Fact]
-    public async Task ExportArchiveReimportsThroughScanAndDerivativePipeline()
+    public async Task ExportArchiveReimportsThroughValidationAndDerivativePipeline()
     {
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_SCANNER") == null, "Requires scanner");
         using var from = FreshClient();
         using var to = FreshClient();
         var (_, photo, original) = await WithMemory(from);
@@ -217,8 +216,7 @@ public sealed partial class Flows
     public async Task SharedMultimediaSurvivesStudioAndAuthorizedPrint()
     {
         var root = Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES");
-        Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_SCANNER") == null ||
-            Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires media fixtures, scanner and browser");
+        Assert.SkipWhen(root == null || Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires media fixtures and browser");
         using var c = FreshClient();
         var (space, photo, memory) = await WithMemory(c);
         var files = new[] { ("track.mp3", "audio/mpeg"), ("track.wav", "audio/wav"), ("photo.mp4", "video/mp4"), ("note.pdf", "application/pdf") };

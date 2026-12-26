@@ -1,14 +1,19 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
-using OurChapter.Application.Library;
-using System.Net.Sockets;
 using System.Text.Json;
+using OurChapter.Application.Library;
+using OurChapter.Infrastructure.Options;
 
 namespace OurChapter.Infrastructure.Media;
 
-public sealed class Processor(OurChapterDbContext db, IPrivateVolume files, IConfiguration config, TimeProvider time, StorageLimits limits) : StagedJob(files)
+public sealed class Processor(
+    OurChapterDbContext db,
+    IPrivateVolume files,
+    TimeProvider time,
+    StorageLimits limits,
+    MediaToolOptions tools,
+    WorkerOptions workerOptions) : StagedJob(files)
 {
     private sealed record Metadata(int Width, int Height, string Digest, double? Seconds, DateTimeOffset? Captured);
     private MediaDetails? details;
@@ -46,8 +51,6 @@ public sealed class Processor(OurChapterDbContext db, IPrivateVolume files, ICon
             await input.ReadExactlyAsync(header, ct);
             Require(Signature(header, asset.Mime), "media.signature");
             input.Position = 0;
-            await Scan(input, ct);
-            input.Position = 0;
             if (asset.Kind == "attachment") Attachment.Check(input, asset.Mime);
             input.Position = 0;
             digest = Convert.ToHexString(await SHA256.HashDataAsync(input, ct));
@@ -59,6 +62,13 @@ public sealed class Processor(OurChapterDbContext db, IPrivateVolume files, ICon
         var height = 0;
         if (asset.Kind != "attachment")
         {
+            var threads = workerOptions.EffectiveFfmpegThreads.ToString(CultureInfo.InvariantCulture);
+            var ffmpeg = tools.ResolveFfmpeg();
+            var ffprobe = tools.ResolveFfprobe();
+            var workingDir = ResolveWorkingDirectory(tools, Files.Root);
+            var probeTimeout = TimeSpan.FromSeconds(workerOptions.FfprobeTimeoutSeconds);
+            var ffmpegTimeout = TimeSpan.FromSeconds(workerOptions.FfmpegTimeoutSeconds);
+
             var format = asset.Mime switch
             {
                 "image/png" => "png_pipe",
@@ -72,7 +82,7 @@ public sealed class Processor(OurChapterDbContext db, IPrivateVolume files, ICon
                 _ => "mov"
             };
             string[] source = ["-v", "error", "-max_alloc", "134217728", "-protocol_whitelist", "file", "-f", format, "-i", path];
-            using var metadata = JsonDocument.Parse(await Execute("ffprobe", [.. source, "-show_entries", "stream=codec_type,width,height,codec_name,sample_rate,channels,avg_frame_rate:format=duration,bit_rate:format_tags=creation_time", "-of", "json"], ct));
+            using var metadata = JsonDocument.Parse(await Execute(ffprobe, [.. source, "-show_entries", "stream=codec_type,width,height,codec_name,sample_rate,channels,avg_frame_rate:format=duration,bit_rate:format_tags=creation_time", "-of", "json"], ct, probeTimeout, workingDir));
             var audio = asset.Kind == "audio";
             var stream = metadata.RootElement.GetProperty("streams").EnumerateArray().First(x => x.GetProperty("codec_type").GetString() == (audio ? "audio" : "video"));
             var properties = metadata.RootElement.GetProperty("format");
@@ -94,28 +104,31 @@ public sealed class Processor(OurChapterDbContext db, IPrivateVolume files, ICon
             details = Inspection.Metadata(metadata.RootElement, path, asset.Kind, time.GetUtcNow());
             var variant = audio ? "sample" : "thumb";
             string[] output = audio ? ["-vn", "-t", "30", "-f", "mp3"] : ["-frames:v", "1", "-vf", Inspection.Scale(limits.Thumbnail), "-c:v", "mjpeg", "-f", "image2"];
-            await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", .. output, Files.FilePath(Stage(variant), "tmp")], ct);
+            await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", .. output, Files.FilePath(Stage(variant), "tmp")], ct, ffmpegTimeout, workingDir);
             if (!audio)
             {
-                if (asset.Kind == "photo") imageHash = await Inspection.Hash(source, Files, ct);
+                if (asset.Kind == "photo") imageHash = await Inspection.Hash(source, Files, tools, workerOptions, ct);
                 foreach (var (name, size) in new[] { ("small", limits.Small), ("preview", limits.Preview) })
                 {
                     if (Math.Max(width, height) <= (name == "small" ? limits.Small : limits.Thumbnail)) continue;
-                    await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", "-frames:v", "1",
-                        "-vf", Inspection.Scale(size), "-c:v", "mjpeg", "-f", "image2", Files.FilePath(Stage(name), "tmp")], ct);
+                    await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", "-frames:v", "1",
+                        "-vf", Inspection.Scale(size), "-c:v", "mjpeg", "-f", "image2", Files.FilePath(Stage(name), "tmp")], ct, ffmpegTimeout, workingDir);
                 }
             }
             if (asset.Mime == "image/heic")
             {
-                await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg",
-                    "-f", "image2", Files.FilePath(Stage("print"), "tmp")], ct);
+                await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg",
+                    "-f", "image2", Files.FilePath(Stage("print"), "tmp")], ct, ffmpegTimeout, workingDir);
             }
             if (asset.Kind is "audio" or "video")
             {
+                // Produce fragmented MP4 with global_sidx so authenticated browsers can stream
+                // and seek via MediaSource bounded Range requests without buffering the entire file.
                 string[] play = audio ? ["-vn", "-c:a", "libmp3lame", "-f", "mp3"] :
-                    ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-threads", "2",
-                     "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-f", "mp4"];
-                await Execute("ffmpeg", ["-nostdin", "-threads", "2", .. source, "-map_metadata", "-1", .. play, Files.FilePath(Stage("play"), "tmp")], ct);
+                    ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-threads", threads,
+                     "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "48", "-c:a", "aac",
+                     "-movflags", "+frag_keyframe+empty_moov+default_base_moof+dash+global_sidx", "-f", "mp4"];
+                await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", .. play, Files.FilePath(Stage("play"), "tmp")], ct, ffmpegTimeout, workingDir);
             }
         }
         result = new(width, height, digest, seconds, captured);
@@ -179,38 +192,47 @@ public sealed class Processor(OurChapterDbContext db, IPrivateVolume files, ICon
         _ => false
     };
 
-    internal async Task Scan(Stream input, CancellationToken ct)
+    internal static string ResolveWorkingDirectory(MediaToolOptions tools, string storageRoot)
     {
-        using var client = new TcpClient();
-        await client.ConnectAsync(config["Scanner:Host"] ?? throw new InvalidOperationException("Set Scanner:Host"), config.GetValue("Scanner:Port", 3310), ct);
-        await using var wire = client.GetStream();
-        await wire.WriteAsync("zINSTREAM\0"u8.ToArray(), ct);
-        var frame = new byte[65540];
-        int n;
-        do
-        {
-            n = await input.ReadAsync(frame.AsMemory(4), ct);
-            BinaryPrimitives.WriteInt32BigEndian(frame, n);
-            await wire.WriteAsync(frame.AsMemory(0, n + 4), ct);
-        } while (n > 0);
-        var result = new byte[11];
-        await wire.ReadExactlyAsync(result, ct);
-        Require(result.AsSpan().SequenceEqual("stream: OK\0"u8), "media.quarantined");
+        var dir = !string.IsNullOrWhiteSpace(tools.WorkingDirectory)
+            ? Path.GetFullPath(tools.WorkingDirectory)
+            : Path.GetFullPath(storageRoot);
+        Directory.CreateDirectory(dir);
+        return dir;
     }
 
-    internal static async Task<string> Execute(string name, string[] args, CancellationToken ct)
+    internal static async Task<string> Execute(string executable, string[] args, CancellationToken ct, TimeSpan? timeout = null, string? workingDirectory = null)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        if (name == "ffprobe") limit.CancelAfter(TimeSpan.FromSeconds(90));
-        var info = new ProcessStartInfo(name) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(300));
+        var info = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        if (!string.IsNullOrWhiteSpace(workingDirectory)) info.WorkingDirectory = workingDirectory;
         foreach (var arg in args) info.ArgumentList.Add(arg);
-        using var process = Process.Start(info)!;
-        using var registration = limit.Token.Register(() => { if (!process.HasExited) process.Kill(true); });
-        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
-        var text = await process.StandardOutput.ReadToEndAsync(limit.Token);
-        await process.WaitForExitAsync(limit.Token);
-        await errors;
-        Require(process.ExitCode == 0, "media.codec");
-        return text;
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start media tool.");
+        using var registration = limit.Token.Register(() =>
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch { }
+        });
+        try
+        {
+            var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
+            var text = await process.StandardOutput.ReadToEndAsync(limit.Token);
+            await process.WaitForExitAsync(limit.Token);
+            await errors;
+            Require(process.ExitCode == 0, "media.codec");
+            return text;
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch { }
+        }
     }
 }

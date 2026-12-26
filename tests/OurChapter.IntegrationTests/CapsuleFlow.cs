@@ -26,7 +26,7 @@ public sealed partial class Flows
     public async Task SealedAttachmentsRemainIsolatedAcrossRestart(bool both, bool restrict)
     {
         var root = Environment.GetEnvironmentVariable("OC_MEDIA_FIXTURES");
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_SCANNER") == null || root == null, "Requires scanner, fixtures and FFmpeg");
+        Assert.SkipWhen(root == null, "Requires fixtures and FFmpeg");
         using var a = FreshClient();
         using var b = FreshClient();
         var (_, _, memory) = await WithMemory(a);
