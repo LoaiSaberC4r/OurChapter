@@ -64,6 +64,16 @@ public sealed class Category : Recoverable
         Image = image; Position = position; Hidden = hidden;
         Apply(style ?? new());
     }
+    public void Reorder(int version, int position)
+    {
+        Rule.Require(Deleted == null && position >= 0);
+        Expect(version);
+        if (Position != position)
+        {
+            Position = position;
+            Version++;
+        }
+    }
     public void Reset(int version)
     {
         Rule.Require(DefaultName != null && Deleted == null, "category.custom", 409);

@@ -46,6 +46,7 @@ public static class Errors
             ["categories.invalid"] = ("Select at least one valid category without duplicates", "اختر فئة صالحة واحدة على الأقل دون تكرار"),
             ["categories.replacement"] = ("Select an alternative category for affected memories", "اختر فئة بديلة للذكريات المتأثرة"),
             ["category.custom"] = ("Only default categories can be reset", "يمكن إعادة ضبط الفئات الافتراضية فقط"),
+            ["category.duplicate"] = ("A category with this name already exists", "توجد فئة بهذا الاسم بالفعل"),
             ["category.style"] = ("Check the category image, color and icon", "تحقق من صورة الفئة ولونها وأيقونتها"),
             ["chunk.incomplete"] = ("Upload the incomplete chunk again", "أعد رفع الجزء غير المكتمل"),
             ["chunk.size"] = ("The upload chunk has an invalid size", "حجم جزء الملف غير صالح"),
