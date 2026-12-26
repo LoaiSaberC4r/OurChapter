@@ -33,7 +33,7 @@ public sealed class Couples(IStore db, Actor actor, IAtomic atomic, IEmailOutbox
         asset.Share(actor.User, space.Id);
         db.Spaces.Add(space);
         db.Members.Add(space.Founder(actor.User));
-        db.Categories.AddRange(defaults.Select((c, i) => Category.Copy(space.Id, c, i)));
+        db.Categories.AddRange(Categories.Defaults(space.Id, defaults));
         return new Receipt(space.Id, space.Version);
     }, ct);
     public Task<Receipt> Edit(Personalize data, CancellationToken ct) => atomic.Run(async () =>

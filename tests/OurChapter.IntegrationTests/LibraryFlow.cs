@@ -65,6 +65,8 @@ public sealed partial class Flows
             await db.SaveChangesAsync(Ct);
         }
         await Create(third, "admin/catalog", new CatalogInput("category", "Test", "اختبار"));
+        // Reproduce overlapping translations even in a fresh, single-test database.
+        await Create(third, "admin/catalog", new CatalogInput("category", "test", "اختبار"));
         Assert.Equal(HttpStatusCode.Forbidden, (await alice.GetAsync(Api + "admin/catalog", Ct)).StatusCode);
         var photo = await UploadPhoto(alice);
         var start = new Personalize("Test", photo, new(2025, 5, 5));
