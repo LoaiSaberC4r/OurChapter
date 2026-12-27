@@ -138,7 +138,7 @@ public sealed class Recovery(IStore db, Actor actor, IAtomic atomic, TimeProvide
         var revisions = db.Revisions.Where(x => x.SpaceId == actor.Space && db.Books.Any(b => b.SpaceId == actor.Space &&
             b.Id == x.BookId && b.Deleted == null)).Select(x => new { x.BookId, x.Snapshot });
         await foreach (var revision in revisions.AsAsyncEnumerable().WithCancellation(ct))
-            if (!books.Contains(revision.BookId) && Design.Parse(revision.Snapshot).MediaIds().Contains(id)) books.Add(revision.BookId);
+            if (!books.Contains(revision.BookId) && Books.RevisionHistory.StoredMedia(revision.Snapshot).Contains(id)) books.Add(revision.BookId);
         return new(await db.Spaces.AnyAsync(s => s.Id == actor.Space && s.PhotoId == id, ct), memories, categories, books.ToArray());
     }
     private Task Revoke(CancellationToken ct) => db.RevokeSpacePublications(actor.Space, ct);

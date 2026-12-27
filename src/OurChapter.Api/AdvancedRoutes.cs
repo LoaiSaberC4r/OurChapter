@@ -39,6 +39,7 @@ public static class AdvancedRoutes
         });
         var jobs = books.MapGroup("/generation/jobs");
         Track(jobs, "generation");
+        jobs.MapGet("/", (Generation h, CancellationToken ct) => h.Pending(ct));
         jobs.MapPost("/", async (Generate r, Dispatcher d, CancellationToken ct) =>
             TypedResults.Accepted((string?)null, await d.Send<Generate, Receipt>(r, ct)));
         jobs.MapGet("/{id:guid}/proposals", (Guid id, Generation h, CancellationToken ct) => h.Read(id, ct));

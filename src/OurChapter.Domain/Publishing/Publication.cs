@@ -43,5 +43,12 @@ public sealed class QrReference : Versioned, ITenant
         else Rule.Require(destination == null);
         return new() { SpaceId = space, Target = target, Kind = kind, Scale = scale, Color = color, Destination = destination };
     }
+    public void Retarget(int expected, Guid target, string kind, int scale, string? color, string? destination)
+    {
+        Rule.Require(!Revoked, "missing", 404);
+        var next = Create(SpaceId, target, kind, scale, color, destination);
+        Advance(expected);
+        Target = next.Target; Kind = next.Kind; Color = next.Color; Scale = next.Scale; Destination = next.Destination;
+    }
     public void Revoke() { Revoked = true; Version++; }
 }

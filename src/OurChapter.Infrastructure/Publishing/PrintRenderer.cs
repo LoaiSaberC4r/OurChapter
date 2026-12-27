@@ -19,11 +19,12 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         if (Phases.IsEnabled(phase)) Phases.Write(phase, scratchBytes);
     }
 
-    public static bool BelowPrintResolution(int width, int height, double boxWidthMm, double boxHeightMm, bool fullSize, int thumbnail = 480)
+    public static bool BelowPrintResolution(int width, int height, double boxWidthMm, double boxHeightMm, bool fullSize, int thumbnail = 480, Appearance? crop = null)
     {
         if (width <= 0 || height <= 0 || boxWidthMm <= 0 || boxHeightMm <= 0) return true;
-        // The renderer uses object-fit:contain. Only one side fills the box.
-        var mmPerOriginalPixel = Math.Min(boxWidthMm / width, boxHeightMm / height);
+        var mmPerOriginalPixel = (crop?.Fit == "cover"
+            ? Math.Max(boxWidthMm / width, boxHeightMm / height)
+            : Math.Min(boxWidthMm / width, boxHeightMm / height)) * (crop?.Zoom ?? 1);
         var fraction = fullSize ? 1 : Math.Min(1, (double)thumbnail / Math.Max(width, height));
         return 25.4 * fraction / mmPerOriginalPixel < 300 - 1e-7;
     }
@@ -128,7 +129,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
     public async Task<string?> Render(Design design, PrintSettings options, string path, CancellationToken ct)
     {
         Mark("print.start");
-        var pages = design.Pages.Where(p => options.Pages == null || options.Pages.Contains(p.Id)).ToArray();
+        var pages = design.Pages.Where(p => (options.IncludeCovers != false || p.Details?.CoverSide == null) && (options.Pages == null || options.Pages.Contains(p.Id))).ToArray();
         var ids = pages.SelectMany(p => p.Elements).Where(e => e.Kind is "photo" or "video").Select(e => e.Media!.Value).Distinct().ToArray();
         var assets = await db.Assets.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Scope == "shared" && ids.Contains(x.Id) && x.State == "ready" && x.Deleted == null)
             .ToDictionaryAsync(x => x.Id, ct);
@@ -189,7 +190,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         }
         foreach (var page in pages)
         {
-            var printed = page.Elements.Where(e => e.Print && e.Kind is "photo" or "video")
+            var printed = page.Elements.Where(e => e.Print && e.Style?.Hidden != true && e.Kind is "photo" or "video")
                 .Select(e => e.Media!.Value).Distinct().Where(assets.ContainsKey).ToArray();
             long Cost(Guid id) => options.HighQuality && assets[id].Kind == "photo"
                 ? (long)assets[id].Width * assets[id].Height : (long)limits.Thumbnail * limits.Thumbnail;
@@ -207,10 +208,14 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
             foreach (var element in page.Elements.OrderBy(e => e.Layer))
             {
                 ct.ThrowIfCancellationRequested();
-                if (!element.Print || element.Kind == "note" && element.PrintFallback == null) continue;
+                if (!element.Print || element.Style?.Hidden == true || element.Kind == "qr" && options.IncludeQr == false || element.Kind == "note" && element.PrintFallback == null) continue;
                 var x = (w - page.Width * scale) / 2 + element.X * scale;
                 var y = (h - page.Height * scale) / 2 + element.Y * scale;
-                html.Append(Invariant($"<div dir='auto' style='left:{x}mm;top:{y}mm;width:{element.Width * scale}mm;height:{element.Height * scale}mm;transform:rotate({element.Rotation}deg);color:{element.Color ?? "#111111"};font:{(element.Italic ? "italic " : "")}{(element.Bold ? "bold " : "")}{element.FontSize * scale}mm {element.Font ?? "sans-serif"};text-align:{element.Alignment}'>"));
+                var style = element.Style;
+                var extraStyle = style == null ? "" : Invariant($"opacity:{style.Opacity};border-radius:{style.Radius * scale}mm;line-height:{style.LineHeight};letter-spacing:{style.Spacing * scale}mm;box-shadow:{(style.Shadow ? "0 1mm 3mm #0003" : "none")};");
+                if (element.Panorama)
+                    extraStyle += element.X == 0 ? "clip-path:inset(0 50% 0 0);" : "clip-path:inset(0 0 0 50%);";
+                html.Append(Invariant($"<div dir='{style?.Direction ?? "auto"}' style='left:{x}mm;top:{y}mm;width:{element.Width * scale}mm;height:{element.Height * scale}mm;transform:rotate({element.Rotation}deg) scale({(style?.FlipX == true ? -1 : 1)},{(style?.FlipY == true ? -1 : 1)});color:{element.Color ?? "#111111"};font:{(element.Italic ? "italic " : "")}{(element.Bold ? "bold " : "")}{element.FontSize * scale}mm {element.Font ?? "sans-serif"};text-align:{element.Alignment};{extraStyle}'>"));
                 if (element.Link != null) html.Append("<a style='color:inherit;text-decoration:none;display:block;height:100%' href=\"").Append(WebUtility.HtmlEncode(element.Link)).Append("\">");
                 if (element.Kind is "photo" or "video")
                 {
@@ -218,12 +223,15 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                     {
                         var heic = asset.Mime == "image/heic";
                         var high = options.HighQuality && asset.Kind == "photo" && (!heic || File.Exists(files.FilePath(asset.Id, "print")));
+                        Require(!options.HighQuality || asset.Kind != "photo" || high, "media.unavailable", 409);
                         var mime = high && !heic ? asset.Mime : "image/jpeg";
-                        if (BelowPrintResolution(asset.Width, asset.Height, element.Width * scale, element.Height * scale, high, limits.Thumbnail))
+                        if (BelowPrintResolution(asset.Width, asset.Height, element.Width * scale, element.Height * scale, high, limits.Thumbnail, style))
                             warn = true;
                         var url = asset.Id.ToString("N");
                         images[url] = (files.FilePath(high ? asset.Id : asset.PreviewKey ?? asset.Id, high ? heic ? "print" : "original" : "thumb"), mime);
-                        html.Append("<img data-asset='").Append(url).Append("'>");
+                        if (style != null)
+                            html.Append(Invariant($"<img style='object-fit:{style.Fit};object-position:{style.PanX * 100}% {style.PanY * 100}%;transform-origin:{style.PanX * 100}% {style.PanY * 100}%;transform:scale({style.Zoom})' data-asset='")).Append(url).Append("'>");
+                        else html.Append("<img data-asset='").Append(url).Append("'>");
                     }
                     else html.Append("▧");
                 }

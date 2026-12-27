@@ -10,7 +10,7 @@ public sealed class Compare(Studio studio) : ISlice
         var result = new List<Difference>();
         void Changes<T>(string kind, Guid key, T left, T right, params string[] exclude)
         {
-            var fields = typeof(T).GetProperties().Where(p => !exclude.Contains(p.Name) && !Equals(p.GetValue(left), p.GetValue(right)))
+            var fields = typeof(T).GetProperties().Where(p => !exclude.Contains(p.Name) && System.Text.Json.JsonSerializer.Serialize(p.GetValue(left)) != System.Text.Json.JsonSerializer.Serialize(p.GetValue(right)))
                 .Select(p => p.Name).Order().ToArray();
             if (fields.Length > 0) result.Add(new(kind, key, "modified", fields));
         }

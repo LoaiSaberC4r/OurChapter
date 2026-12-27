@@ -3,7 +3,10 @@ using OurChapter.Application.Library;
 namespace OurChapter.Application.Publishing;
 
 public sealed record OutputRequest(Guid Operation, string Kind, Guid? Target = null, PrintSettings? Print = null, int? Revision = null);
-public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null, bool PageNumbers = false);
+public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null, bool PageNumbers = false,
+    bool? IncludeQr = null, bool? IncludeCovers = null);
+public sealed record PrintReceipt(Guid Id, int Revision, PrintSettings Settings, DateTimeOffset Until);
+public sealed record Retarget(int Version, ReferenceRequest Reference);
 public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning, MediaRights Rights);
 public sealed record MediaRights(string Code, string Message, bool CopiesRecallable,
     bool ExternalVideoRequiresVisiblePlayer, bool ExternalAudioExtractionAllowed)
@@ -14,7 +17,7 @@ public sealed record MediaRights(string Code, string Message, bool CopiesRecalla
         CopiesRecallable: false, ExternalVideoRequiresVisiblePlayer: true, ExternalAudioExtractionAllowed: false);
 }
 public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6, string? Color = null, string? Destination = null);
-public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null);
+public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null, int Version = 1, string? Color = null);
 public interface IQrEncoder { Stream Encode(Guid id, int scale, string? color); }
 
 public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncoder qr, TimeProvider time, IAtomic atomic) : ISlice
@@ -61,7 +64,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             Require(existing.RequestHash == hash || existing.RequestHash == null && data.Kind != "pdf" &&
                 data.Print == null && data.Revision == null, "operation.conflict", 409);
             Require((data.Revision == null || existing.Revision == data.Revision) &&
-                (data.Print == null || existing.Options == JsonSerializer.Serialize(data.Print)), "operation.conflict", 409);
+                (data.Print == null || existing.Options == JsonSerializer.Serialize(data.Print) || data.Print.Size == "square" && existing.Options == JsonSerializer.Serialize(data.Print with { Landscape = false })), "operation.conflict", 409);
             return new Receipt(existing.Id);
         }
         Require(data.Kind == "pdf" || data.Revision == null && data.Print == null);
@@ -72,10 +75,11 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             var revisions = db.Revisions.Where(x => x.BookId == data.Target && x.SpaceId == scope);
             if (data.Revision.HasValue) revisions = revisions.Where(x => x.Number == data.Revision);
             var chosen = Found(await revisions.OrderByDescending(x => x.Number).FirstOrDefaultAsync(ct));
-            var design = Design.Parse(chosen.Snapshot);
+            var design = await Books.RevisionHistory.Read(db, chosen.SpaceId, chosen.BookId, chosen.Number, chosen.Snapshot, ct);
             if (data.Print == null) print = new(design.Size, design.Landscape);
             Require(print.Size is "A4" or "A5" or "square");
-            var pages = design.Pages;
+            if (print.Size == "square") print = print with { Landscape = false };
+            var pages = design.Pages.Where(p => print.IncludeCovers != false || p.Details?.CoverSide == null).ToArray();
             Require(pages.Length > 0 && (print.Pages == null || print.Pages.Length > 0 && print.Pages.Distinct().Count() == print.Pages.Length &&
                 print.Pages.All(id => pages.Any(p => p.Id == id))));
             revision = chosen.Number;
@@ -90,6 +94,15 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         var item = Found(await db.Publications.SingleOrDefaultAsync(x => x.UserId == actor.User && x.Id == id && (x.SpaceId == null || x.SpaceId == actor.Tenant), ct));
         Require(await Available(db, item.SpaceId, item.Kind, item.Target, ct), "missing", 404);
         return item;
+    }
+    public async Task<List<PrintReceipt>> Recent(Guid book, CancellationToken ct)
+    {
+        Require(await Available(db, actor.Space, "book", book, ct), "missing", 404);
+        var now = time.GetUtcNow();
+        var jobs = await db.Publications.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Target == book &&
+            x.UserId == actor.User && x.Kind == "pdf" && x.Revision != null && x.Until > now && x.State != "revoked")
+            .OrderByDescending(x => x.Until).Take(10).ToListAsync(ct);
+        return jobs.Select(x => new PrintReceipt(x.Id, x.Revision!.Value, JsonSerializer.Deserialize<PrintSettings>(x.Options)!, x.Until)).ToList();
     }
     public async Task<OutputInfo> Status(Guid id, CancellationToken ct)
     {
@@ -133,8 +146,17 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
     public async Task<TargetInfo> Target(Guid id, CancellationToken ct)
     {
         var item = await Resolve(id, ct);
-        return new(item.Target, item.Kind, item.Destination);
+        return new(item.Target, item.Kind, item.Destination, item.Version, item.Color);
     }
+    public Task<Receipt> UpdateQr(Guid id, Retarget update, CancellationToken ct) => atomic.Run(async () =>
+    {
+        var item = await Resolve(id, ct);
+        var r = Found(update.Reference);
+        Require(r.Kind is "memory" or "book" or "media" or "gallery" or "category" or "external" &&
+            await Available(db, actor.Space, r.Kind, r.Target, ct), "missing", 404);
+        item.Retarget(update.Version, r.Target, r.Kind, r.Scale, r.Color, r.Destination);
+        return new Receipt(id, item.Version);
+    }, ct);
     public async Task<Download> Code(Guid id, CancellationToken ct)
     {
         var item = await Resolve(id, ct);

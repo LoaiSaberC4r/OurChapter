@@ -34,6 +34,11 @@ for size, height in (("A4", 297), ("square", 210)):
                    for line in block.get("lines", [])), "Missing rotated text"
         print(size, "static artwork, stacking, clipping, background and rotation passed")
 elapsed, expected = (root / "print.log").read_text().split()
+with Image.open(root / "scan.sample") as bitmap:
+    assert bitmap.format == "PNG"
+    code = zxingcpp.read_barcode(bitmap.convert("RGB"))
+    assert code and code.text == "https://example.test/qr/" + expected
+    print("Standalone QR PNG decoded to the same private scan URL")
 with pymupdf.open(stream=(root / "print.sample").read_bytes(), filetype="pdf") as document:
     assert len(document) == 1
     page = document[0]
@@ -44,5 +49,17 @@ with pymupdf.open(stream=(root / "print.sample").read_bytes(), filetype="pdf") a
     assert page.get_fonts() and all(document.extract_font(font[0])[3] for font in page.get_fonts())
     raster = page.get_pixmap(dpi=240)
     code = zxingcpp.read_barcode(Image.frombytes("RGB", (raster.width, raster.height), raster.samples))
-    assert code and code.text == "https://example.test/api/v1/qr/" + expected
+    assert code and code.text == "https://example.test/qr/" + expected
     print("A5 landscape, images, embedded fonts, link and dynamic QR passed", elapsed, "ms for queue drain")
+
+# An RTL document starts with the physical right (blue) side. Exporting
+# only the second page must preserve its left crop and the full scale.
+for name, channels in (("pair", [2, 0]), ("half", [0])):
+    with pymupdf.open(stream=(root / (name + ".sample")).read_bytes(), filetype="pdf") as document:
+        assert len(document) == len(channels)
+        for page, channel in zip(document, channels):
+            pixels = page.get_pixmap(dpi=96, colorspace=pymupdf.csRGB)
+            for fraction in (.06, .5, .94):
+                rgb = pixels.pixel(round(pixels.width * fraction), pixels.height // 2)
+                assert rgb[channel] > 230 and rgb[2 - channel] < 24
+        print(name, "physical panorama crop and scale passed")

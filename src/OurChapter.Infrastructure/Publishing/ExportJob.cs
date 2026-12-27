@@ -13,7 +13,7 @@ internal sealed class Encoder(IConfiguration config) : IQrEncoder
     {
         var root = new Uri(config["PublicOrigin"] ?? throw new InvalidOperationException("Set PublicOrigin"));
         Require(root.Scheme == "https" && root.UserInfo.Length == 0);
-        var address = new Uri(root, "/api/v1/qr/" + id);
+        var address = new Uri(root, "/qr/" + id);
         using var data = QRCodeGenerator.GenerateQrCode(address.AbsoluteUri, QRCodeGenerator.ECCLevel.Q);
         using var png = new PngByteQRCode(data);
         var bytes = png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true);
@@ -43,7 +43,8 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             var json = await db.Revisions.Where(x => x.BookId == item.Target && x.Number == item.Revision && x.SpaceId == item.SpaceId)
                 .Select(x => x.Snapshot).SingleAsync(ct);
             var options = JsonSerializer.Deserialize<PrintSettings>(item.Options)!;
-            warning = await renderer.Render(Design.Parse(json), options, Files.FilePath(temp, "tmp"), ct);
+            var design = await Application.Books.RevisionHistory.Read(db, item.SpaceId!.Value, item.Target!.Value, item.Revision!.Value, json, ct);
+            warning = await renderer.Render(design, options, Files.FilePath(temp, "tmp"), ct);
         }
         else await Package(job, item, temp, ct);
         prepared = true;
@@ -161,6 +162,7 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
                     {
                         var book = batch[i];
                         await Write("books/" + book.Id, visible[i]);
+                        var replay = new Application.Books.RevisionHistory.Replay();
                         var after = 0;
                         while (true)
                         {
@@ -169,7 +171,7 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
                                 .OrderBy(r => r.Number).Select(r => new { r.Number, r.Action, r.Snapshot }).Take(4).ToListAsync(ct);
                             if (revisions.Count == 0) break;
                             var snapshots = await Application.Books.Studio.AvailableDesigns(db, actor.Space,
-                                revisions.Select(r => Design.Parse(r.Snapshot)).ToArray(), ct);
+                                revisions.Select(r => replay.Add(r.Number, r.Snapshot)).ToArray(), ct);
                             for (int j = 0; j < revisions.Count; j++)
                             {
                                 var revision = revisions[j];

@@ -43,6 +43,7 @@ internal sealed class Erasure(OurChapterDbContext db, TimeProvider time)
                 "deletion.approval", 403);
             var row = Found(await db.Spaces.SingleOrDefaultAsync(s => s.Id == space && s.Restricted, ct));
             row.Erase();
+            await db.Bookmarks.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == space).ExecuteDeleteAsync(ct);
             await db.Revisions.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == space).ExecuteDeleteAsync(ct);
             await db.Books.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == space).ExecuteDeleteAsync(ct);
             await db.Qr.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == space).ExecuteDeleteAsync(ct);

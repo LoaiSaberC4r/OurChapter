@@ -144,6 +144,9 @@ public sealed partial class Flows
         var square = await bob.GetByteArrayAsync(Api + "exports/" + sample.Id + "/download", Ct);
         if (Environment.GetEnvironmentVariable("OC_REPORT_DIR") is string dir)
         {
+            timer.Stop();
+            var png = await alice.GetByteArrayAsync(Api + $"qr/{qr}/image", Ct);
+            await File.WriteAllBytesAsync(Path.Combine(dir, "scan.sample"), png, Ct);
             await File.WriteAllBytesAsync(Path.Combine(dir, "print.sample"), bytes, Ct);
             await File.WriteAllTextAsync(Path.Combine(dir, "print.log"), timer.ElapsedMilliseconds + " " + qr, Ct);
         }
