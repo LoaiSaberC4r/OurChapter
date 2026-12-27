@@ -90,7 +90,7 @@ public sealed record Design(string Title, Canvas[] Pages, Guid? Cover = null, st
     string? Description = null, string? Dedication = null, string Size = "A4", bool Landscape = false, string? Language = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Binding? Binding = null)
 {
-    // Called only for explicitly restoring a historical V1 checkpoint into a V2 draft.
+    // Restore or undo a historical V1 checkpoint into a V2 draft.
     // Keep page anchors intact and disambiguate element IDs formerly local to a page.
     public Design UpgradeLegacy()
     {

@@ -12,6 +12,101 @@ namespace OurChapter.IntegrationTests;
 
 public sealed partial class Flows
 {
+    [Fact]
+    public async Task StudioReplaysCheckpointsForHistoryUndoRestoreAndPrint()
+    {
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires browser");
+        using var client = FreshClient();
+        await WithMemory(client);
+        var label = new Element(Guid.NewGuid(), "text", 10, 10, 600, 100, 0, Text: "Initial", FontSize: 36);
+        var a = new Canvas(Guid.NewGuid(), 800, 1132, [label], Schema: 2, Details: new());
+        var b = a with { Id = Guid.NewGuid(), Elements = [label with { Id = Guid.NewGuid(), Text = "Other" }] };
+        var original = new Design("Archive", [a, b], Binding: new("ltr", []));
+        var book = await Create(client, "books", new NewBook(Guid.NewGuid(), original));
+        var path = $"books/{book.Id}/";
+        async Task Replace(Canvas canvas, int position, string text, int version)
+        {
+            var edited = canvas with { Elements = [canvas.Elements[0] with { Text = text }] };
+            (await client.PutAsJsonAsync(Api + path + "pages", new PageEdit(Guid.NewGuid(), version, edited, position), Ct))
+                .EnsureSuccessStatusCode();
+        }
+        await Replace(a, 0, "First", 1);
+        await Replace(b, 1, "Second", 2);
+        await Replace(a, 0, "Third", 3);
+        async Task Check(int number, string first, string second)
+        {
+            var revision = (await client.GetFromJsonAsync<Design>(Api + path + "revisions/" + number, Ct))!;
+            Assert.Equal(first, revision.Pages[0].Elements[0].Text);
+            Assert.Equal(second, revision.Pages[1].Elements[0].Text);
+            var manifest = await client.GetFromJsonAsync<Manifest>(Api + path + "manifest?revision=" + number, Ct);
+            Assert.Equal(2, manifest!.Pages.Length);
+            foreach (var p in revision.Pages)
+            {
+                var page = (await client.GetFromJsonAsync<Canvas>(Api + path + $"pages/{p.Id}?revision={number}", Ct))!;
+                Assert.Equal(p.Elements[0].Text, page.Elements[0].Text);
+            }
+        }
+        await Check(2, "First", "Other");
+        await Check(3, "First", "Second");
+        await Check(4, "Third", "Second");
+        await Create(client, path + "undo", new Transition(Guid.NewGuid(), 4));
+        await Check(5, "First", "Second");
+        await Create(client, path + "redo", new Transition(Guid.NewGuid(), 5));
+        await Check(6, "Third", "Second");
+        await Create(client, path + "revisions/2/restore", new Transition(Guid.NewGuid(), 6));
+        await Check(7, "First", "Other");
+        var pdf = await Create(client, "exports", new OutputRequest(Guid.NewGuid(), "pdf", book.Id, Revision: 3));
+        var archive = await Create(client, "exports", new OutputRequest(Guid.NewGuid(), "world"));
+        await ProcessJobs();
+        using var document = UglyToad.PdfPig.PdfDocument.Open(await client.GetByteArrayAsync(Api + $"exports/{pdf.Id}/download", Ct));
+        Assert.Contains("First", document.GetPage(1).Text);
+        Assert.Contains("Second", document.GetPage(2).Text);
+        using var file = new System.IO.Compression.ZipArchive(new MemoryStream(await client.GetByteArrayAsync(Api + $"exports/{archive.Id}/download", Ct)));
+        var entry = file.GetEntry($"revisions/{book.Id}/3.json");
+        Assert.NotNull(entry);
+        using var stream = await entry.OpenAsync(Ct);
+        using var json = await System.Text.Json.JsonDocument.ParseAsync(stream, cancellationToken: Ct);
+        var pages = json.RootElement.GetProperty("design").GetProperty("Pages");
+        Assert.Equal("First", pages[0].GetProperty("Elements")[0].GetProperty("Text").GetString());
+        Assert.Equal("Second", pages[1].GetProperty("Elements")[0].GetProperty("Text").GetString());
+    }
+
+    [Fact]
+    public async Task StudioRollsCheckpointsWithoutLosingPriorPages()
+    {
+        using var client = FreshClient();
+        await WithMemory(client);
+        var page = new Canvas(Guid.NewGuid(), 800, 1132, [], Schema: 2, Details: new());
+        var second = page with { Id = Guid.NewGuid() };
+        var design = new Design("Checkpoints", [page, second], Binding: new("ltr", []));
+        var book = await Create(client, "books", new NewBook(Guid.NewGuid(), design));
+        var root = Api + $"books/{book.Id}/";
+        var next = RevisionHistory.MaxPatches + 2;
+        for (var version = 1; version <= next; version++)
+        {
+            var slot = version % 2;
+            var canvas = design.Pages[slot] with { Background = $"#{version:x6}" };
+            var change = new PageEdit(Guid.NewGuid(), version, canvas, slot);
+            (await client.PutAsJsonAsync(root + "pages", change, Ct)).EnsureSuccessStatusCode();
+        }
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var stored = await db.Set<Revision>().IgnoreQueryFilters().Where(r => r.BookId == book.Id && r.Number >= next - 1)
+            .OrderBy(r => r.Number).Select(r => r.Snapshot).ToListAsync(Ct);
+        Assert.Equal([true, false, true], stored.Select(RevisionHistory.IsPatch));
+        for (var revision = next - 1; revision <= next + 1; revision++)
+        {
+            var result = (await client.GetFromJsonAsync<Design>(root + "revisions/" + revision, Ct))!;
+            for (var i = 0; i < 2; i++)
+            {
+                var expected = (revision - 1) % 2 == i ? revision - 1 : revision - 2;
+                Assert.Equal($"#{expected:x6}", result.Pages[i].Background);
+                var url = root + $"pages/{design.Pages[i].Id}?revision={revision}";
+                Assert.Equal(result.Pages[i].Background, (await client.GetFromJsonAsync<Canvas>(url, Ct))!.Background);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(100)]
     [InlineData(500)]
@@ -40,14 +135,16 @@ public sealed partial class Flows
         Assert.Equal(count, index.Pages.Length);
         Assert.Equal(30, (await client.GetFromJsonAsync<Canvas>(root + "pages/" + page.Id, Ct))!.Elements[0].X);
         Assert.Equal(20, (await client.GetFromJsonAsync<Canvas>(root + "pages/" + page.Id + "?revision=1", Ct))!.Elements[0].X);
-        if (Environment.GetEnvironmentVariable("OC_STUDIO_REPORT") is string folder)
-        {
-            using var scope = app.Services.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
-            var bytes = await db.Database.SqlQuery<long>($"""
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var bytes = await db.Database.SqlQuery<long>($"""
                 SELECT SUM(DATALENGTH([Snapshot])) AS [Value] FROM [books].[Revisions]
                 WHERE BookId = {receipt.Id} AND [Number] > 1
                 """).SingleAsync(Ct);
+        Assert.InRange(bytes, 1, 25000);
+        Assert.Equal(25, (await client.GetFromJsonAsync<Design>(root + "revisions/6", Ct))!.Pages[^1].Elements[0].X);
+        if (Environment.GetEnvironmentVariable("OC_STUDIO_REPORT") is string folder)
+        {
             samples.Sort();
             await File.WriteAllTextAsync(Path.Combine(folder, $"studio-{count}.txt"),
                 FormattableString.Invariant($"edits 10 p50-ms {samples[4]:F1} p95-ms {samples[9]:F1} commands {queries} revision-json-bytes {bytes}"), Ct);
@@ -94,5 +191,17 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url, change, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(url, Ct)).StatusCode);
         Assert.Equal(photo, (await client.GetFromJsonAsync<TargetInfo>(url, Ct))!.Id);
+        using var anonymous = hostForTest!.CreateClient(new() { AllowAutoRedirect = false });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(url, Ct)).StatusCode);
+        using var document = new HttpRequestMessage(HttpMethod.Get, url);
+        document.Headers.Add("Sec-Fetch-Dest", "document");
+        document.Headers.Accept.ParseAdd("text/html");
+        using var redirect = await anonymous.SendAsync(document, Ct);
+        Assert.Equal(HttpStatusCode.Found, redirect.StatusCode);
+        Assert.Equal("/qr/" + code.Id, redirect.Headers.Location?.OriginalString);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(url + "/image", Ct)).StatusCode);
+        (await client.DeleteAsync(url, Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url + "/image", Ct)).StatusCode);
     }
 }

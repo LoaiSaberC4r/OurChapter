@@ -10,12 +10,21 @@ internal sealed class BookPageReader(OurChapterDbContext db, Actor actor) : IBoo
         // Design.Snapshot stores PascalCase JSON. The SQL projection returns one canvas only.
         // SQL queries bypass EF filters, so scope the book by user, membership and space explicitly.
         var json = await db.Database.SqlQuery<string>($"""
-            SELECT p.[Canvas] AS [Value]
+            SELECT COALESCE(edit.[Canvas], p.[Canvas]) AS [Value]
             FROM [books].[Books] AS b
             INNER JOIN [couple].[Spaces] AS s ON s.[Id] = b.[SpaceId] AND s.[Restricted] = 0
             INNER JOIN [couple].[Members] AS m ON m.[SpaceId] = s.[Id] AND m.[UserId] = {actor.User}
             LEFT JOIN [books].[Revisions] AS r ON r.BookId = b.Id AND r.SpaceId = b.SpaceId AND r.Number = {revision}
-            CROSS APPLY OPENJSON(CASE WHEN {revision} = 0 THEN b.[Snapshot] ELSE r.[Snapshot] END, '$.Pages')
+            LEFT JOIN [books].[Revisions] AS baseDoc ON baseDoc.BookId = b.Id AND baseDoc.SpaceId = b.SpaceId
+                AND baseDoc.Number = TRY_CONVERT(int, JSON_VALUE(r.[Snapshot], '$.Checkpoint'))
+            OUTER APPLY (
+                SELECT TOP (1) JSON_QUERY(h.[Snapshot], '$.Page') AS [Canvas]
+                FROM [books].[Revisions] h
+                WHERE h.BookId = b.Id AND h.SpaceId = b.SpaceId AND h.Number > baseDoc.Number AND h.Number <= r.Number
+                    AND TRY_CONVERT(uniqueidentifier, JSON_VALUE(h.[Snapshot], '$.Page.Id')) = {page}
+                ORDER BY h.Number DESC
+            ) edit
+            CROSS APPLY OPENJSON(CASE WHEN {revision} = 0 THEN b.[Snapshot] ELSE COALESCE(baseDoc.[Snapshot], r.[Snapshot]) END, '$.Pages')
                 WITH ([Id] uniqueidentifier '$.Id', [Canvas] nvarchar(max) '$' AS JSON) AS p
             WHERE b.[SpaceId] = {actor.Space} AND b.[Id] = {book} AND b.[Deleted] IS NULL AND p.[Id] = {page}
             """).SingleOrDefaultAsync(ct);
@@ -48,7 +57,9 @@ internal sealed class BookPageReader(OurChapterDbContext db, Actor actor) : IBoo
             INNER JOIN [couple].[Spaces] s ON s.Id = b.SpaceId AND s.Restricted = 0
             INNER JOIN [couple].[Members] m ON m.SpaceId = s.Id AND m.UserId = {actor.User}
             LEFT JOIN [books].[Revisions] r ON r.BookId = b.Id AND r.SpaceId = b.SpaceId AND r.Number = {revision}
-            CROSS APPLY (SELECT CASE WHEN {revision} = 0 THEN b.[Snapshot] ELSE r.[Snapshot] END AS doc) d
+            LEFT JOIN [books].[Revisions] baseDoc ON baseDoc.BookId = b.Id AND baseDoc.SpaceId = b.SpaceId
+                AND baseDoc.Number = TRY_CONVERT(int, JSON_VALUE(r.[Snapshot], '$.Checkpoint'))
+            CROSS APPLY (SELECT CASE WHEN {revision} = 0 THEN b.[Snapshot] ELSE COALESCE(baseDoc.[Snapshot], r.[Snapshot]) END AS doc) d
             LEFT JOIN [media].[Assets] a ON a.Id = TRY_CAST(JSON_VALUE(d.doc, '$.Soundtrack') AS uniqueidentifier)
                 AND a.SpaceId = b.SpaceId AND a.Scope = N'shared' AND a.State = N'ready' AND a.Deleted IS NULL
             WHERE b.SpaceId = {actor.Space} AND b.Id = {book} AND b.Deleted IS NULL AND d.doc IS NOT NULL

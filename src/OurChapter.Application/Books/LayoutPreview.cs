@@ -17,7 +17,8 @@ internal static class LayoutPreview
         var json = await db.Revisions.Where(r => r.SpaceId == actor.Space && r.BookId == book && r.Number == export.Revision)
             .Select(r => r.Snapshot).SingleOrDefaultAsync(ct);
         Require(json != null, "print.preview", 409);
-        var rendered = await Studio.AvailableDesign(db, actor.Space, Design.Parse(json!), ct);
+        var historical = await RevisionHistory.Read(db, actor.Space, book, export.Revision!.Value, json!, ct);
+        var rendered = await Studio.AvailableDesign(db, actor.Space, historical, ct);
         Require(JsonSerializer.Serialize(rendered.Pages) == JsonSerializer.Serialize(proposed.Pages), "print.preview", 409);
     }
 }

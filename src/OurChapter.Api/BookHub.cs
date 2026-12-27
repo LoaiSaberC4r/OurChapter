@@ -22,7 +22,7 @@ public sealed class Presence
 public sealed record Pointer(Guid Page, Guid? Element, double X, double Y, DateTimeOffset At);
 public sealed record ReadingView(Reading Room, bool Host, bool Controls);
 
-public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, Presence presence, LiveChanges updates, TimeProvider clock) : Hub
+public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, Presence presence, LiveChanges updates, IBookPageReader pageReader, TimeProvider clock) : Hub
 {
     // One authenticated stream per workspace. Cursors stay server-side. The
     // client re-reads authorized resources, including after a new subscription.
@@ -146,9 +146,8 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
             if (action is "turn" or "invite")
             {
                 var number = room?.Revision ?? revision;
-                var snapshot = await db.Revisions.AsNoTracking().Where(r => r.SpaceId == member.Space &&
-                    r.BookId == member.Book && r.Number == number).Select(r => r.Snapshot).SingleOrDefaultAsync(ct);
-                if (snapshot == null || !Design.Parse(snapshot).Pages.Any(p => p.Id == page)) throw new HubException("denied");
+                if (number < 1 || page == null || await pageReader.Find(member.Book, page.Value, number, ct) == null)
+                    throw new HubException("denied");
             }
             if (action == "invite" && room == null && page.HasValue)
             {

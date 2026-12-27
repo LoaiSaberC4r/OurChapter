@@ -34,6 +34,11 @@ for size, height in (("A4", 297), ("square", 210)):
                    for line in block.get("lines", [])), "Missing rotated text"
         print(size, "static artwork, stacking, clipping, background and rotation passed")
 elapsed, expected = (root / "print.log").read_text().split()
+with Image.open(root / "scan.sample") as bitmap:
+    assert bitmap.format == "PNG"
+    code = zxingcpp.read_barcode(bitmap.convert("RGB"))
+    assert code and code.text == "https://example.test/qr/" + expected
+    print("Standalone QR PNG decoded to the same private scan URL")
 with pymupdf.open(stream=(root / "print.sample").read_bytes(), filetype="pdf") as document:
     assert len(document) == 1
     page = document[0]

@@ -75,7 +75,7 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
             var revisions = db.Revisions.Where(x => x.BookId == data.Target && x.SpaceId == scope);
             if (data.Revision.HasValue) revisions = revisions.Where(x => x.Number == data.Revision);
             var chosen = Found(await revisions.OrderByDescending(x => x.Number).FirstOrDefaultAsync(ct));
-            var design = Design.Parse(chosen.Snapshot);
+            var design = await Books.RevisionHistory.Read(db, chosen.SpaceId, chosen.BookId, chosen.Number, chosen.Snapshot, ct);
             if (data.Print == null) print = new(design.Size, design.Landscape);
             Require(print.Size is "A4" or "A5" or "square");
             if (print.Size == "square") print = print with { Landscape = false };

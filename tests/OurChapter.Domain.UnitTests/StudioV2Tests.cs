@@ -35,6 +35,16 @@ public class StudioV2Tests
         Assert.Equal(a.Id, Assert.Single(next.Binding.Chapters).Id);
         Assert.Equal(b.Id, next.Pages[1].Id);
         Assert.NotEqual(next.Pages[0].Elements[0].Id, next.Pages[1].Elements[0].Id);
+
+        var user = Guid.NewGuid();
+        var book = Book.Draft(Guid.NewGuid(), old);
+        var first = book.Record(user, Guid.NewGuid(), "draft");
+        var second = book.Save(1, user, Guid.NewGuid(), next with { Title = "Edited" });
+        var undo = book.Navigate(2, user, Guid.NewGuid(), second, first, false);
+        Assert.NotNull(Design.Parse(undo.Snapshot).Binding);
+        Assert.Equal("Legacy", book.Title);
+        Assert.Equal(before, first.Snapshot);
+        Assert.Equal(second.Snapshot, book.Navigate(3, user, Guid.NewGuid(), first, second, true).Snapshot);
     }
 
     [Fact]

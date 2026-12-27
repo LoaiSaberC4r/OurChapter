@@ -32,7 +32,8 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
     {
         var json = await db.Revisions.Where(x => x.SpaceId == actor.Space && x.BookId == id && x.Number == number && Visible().Any(b => b.Id == id))
             .Select(x => x.Snapshot).SingleOrDefaultAsync(ct);
-        return await AvailableDesign(db, actor.Space, Design.Parse(Found(json)), ct);
+        var design = await RevisionHistory.Read(db, actor.Space, id, number, Found(json), ct);
+        return await AvailableDesign(db, actor.Space, design, ct);
     }
     public static async Task<Design> AvailableDesign(IStore db, Guid space, Design design, CancellationToken ct)
         => (await AvailableDesigns(db, space, [design], ct))[0];
@@ -120,7 +121,8 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         Require(await Visible().AnyAsync(b => b.Id == prior.BookId, ct), "missing", 404);
         return new(prior.BookId, prior.Number);
     }
-    private async Task<Receipt> Commit(Book book, Revision row, CancellationToken ct, SourceExpectation? source = null, Guid? preview = null, CatalogItem? catalog = null)
+    private async Task<Receipt> Commit(Book book, Revision row, CancellationToken ct, SourceExpectation? source = null, Guid? preview = null, CatalogItem? catalog = null,
+        Design? previous = null, PageEdit? edit = null)
     {
         await atomic.Run(async () =>
         {
@@ -132,13 +134,15 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
                     x.Deleted == null && x.Version == source.Version, ct), "conflict", 409);
             if (row.Action is "draft" or "save" or "finalize")
             {
-                var design = Design.Parse(row.Snapshot);
+                var design = Design.Parse(book.Snapshot);
                 await Validate(db, actor, design, ct);
                 if (preview.HasValue)
                     await LayoutPreview.RequireReady(db, actor, row.BookId, preview.Value, design, clock.GetUtcNow(), ct);
             }
             book.Stamp(clock.GetUtcNow(), row.Action == "draft");
-            db.Revisions.Add(row with { Recorded = clock.GetUtcNow() });
+            var stored = previous != null && edit != null
+                ? await RevisionHistory.Compact(db, row, previous, edit.Position, edit.Page, ct) : row;
+            db.Revisions.Add(stored with { Recorded = clock.GetUtcNow() });
             await Journey.Activity.Partner(db, actor, "book", row.BookId, clock.GetUtcNow(), ct);
             return true;
         }, ct);
@@ -189,11 +193,15 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
     {
         Require(request.Page != null);
         if (await Duplicate(id, request.Operation, "save", hash, ct) is { } prior) return prior;
-        var book = await Get(id, ct);
-        var pages = book.Design.Pages.Where(x => x.Id != request.Page!.Id).ToList();
+        var book = await Load(id, ct);
+        var current = Design.Parse(book.Snapshot);
+        var safe = await AvailableDesign(db, actor.Space, current, ct);
+        var pages = safe.Pages.Where(x => x.Id != request.Page!.Id).ToList();
         Require(request.Position >= 0 && request.Position <= pages.Count);
         pages.Insert(request.Position, request.Page!);
-        return await Save(id, new(request.Operation, request.Version, book.Design with { Pages = pages.ToArray() }), source, hash, ct);
+        var next = safe with { Pages = pages.ToArray() };
+        var row = book.Save(request.Version, actor.User, request.Operation, next) with { RequestHash = hash };
+        return await Commit(book, row, ct, source, previous: current, edit: request);
     }
     public async Task<Receipt> Change(Guid id, string action, Transition request, CancellationToken ct)
     {
@@ -207,6 +215,11 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         var number = action == "redo" ? book.Redo : head.Parent;
         Require(number != null, "history.conflict", 409);
         var target = Found(await history.SingleOrDefaultAsync(x => x.Number == number, ct));
+        if (RevisionHistory.IsPatch(target.Snapshot))
+        {
+            var design = await RevisionHistory.Read(db, actor.Space, id, target.Number, target.Snapshot, ct);
+            target = target with { Snapshot = design.Snapshot() };
+        }
         return await Commit(book, book.Navigate(request.Version, actor.User, request.Operation, head, target, action == "redo") with { RequestHash = hash }, ct);
     }
 }

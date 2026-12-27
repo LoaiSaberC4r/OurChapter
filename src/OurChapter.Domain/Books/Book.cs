@@ -49,6 +49,9 @@ public sealed class Book : Recoverable
         Editable(expected);
         Rule.Require(head.BookId == Id && target.BookId == Id && head.Number == Cursor && (redo
             ? Redo == target.Number && target.Parent == head.Number && target.Author == user : head.Parent == target.Number && head.Author == user), "history.conflict", 409);
+        var restored = Design.Parse(target.Snapshot);
+        var snapshot = restored.Binding == null && Design.Parse(Snapshot).Binding != null
+            ? restored.UpgradeLegacy().Snapshot() : target.Snapshot;
         if (redo)
         {
             if (RedoTrail is { Length: > 0 } trail)
@@ -64,7 +67,7 @@ public sealed class Book : Recoverable
             Redo = Cursor;
         }
         Cursor = target.Number;
-        Snapshot = target.Snapshot; Title = Design.Parse(Snapshot).Title; Advance(expected);
+        Snapshot = snapshot; Title = restored.Title; Advance(expected);
         return Record(user, operation, redo ? "redo" : "undo");
     }
     private void Editable(int version)
