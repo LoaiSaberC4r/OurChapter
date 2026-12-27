@@ -378,6 +378,12 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("ChapterCount")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("CoverMediaId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTimeOffset?>("Created")
                         .HasColumnType("datetimeoffset");
 
@@ -389,6 +395,12 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("Final")
                         .HasColumnType("bit");
+
+                    b.Property<int>("PageCount")
+                        .HasColumnType("int");
+
+                    b.Property<int>("PayloadBytes")
+                        .HasColumnType("int");
 
                     b.Property<int?>("Redo")
                         .HasColumnType("int");
@@ -402,6 +414,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.Property<Guid>("SpaceId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("StorageVersion")
+                        .HasColumnType("int");
 
                     b.Property<string>("Title")
                         .IsRequired()
@@ -424,6 +439,83 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.HasIndex("SpaceId", "Deleted", "Final", "Updated", "Id");
 
                     b.ToTable("Books", "books");
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.BookElementKey", b =>
+                {
+                    b.Property<Guid>("BookId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("KeyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsGroup")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("PageId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("BookId", "KeyId");
+
+                    b.HasIndex("SpaceId", "BookId", "PageId");
+
+                    b.ToTable("BookElementKeys", "books");
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.BookPage", b =>
+                {
+                    b.Property<Guid>("BookId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("PageId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CanvasJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Chapter")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid?>("ChapterId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CoverSide")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<int>("Height")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
+
+                    b.Property<Guid?>("SourceMemory")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("Spread")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Width")
+                        .HasColumnType("int");
+
+                    b.HasKey("BookId", "PageId");
+
+                    b.HasIndex("SpaceId", "BookId", "Position");
+
+                    b.HasIndex("SpaceId", "BookId", "SourceMemory")
+                        .HasFilter("[SourceMemory] IS NOT NULL");
+
+                    b.ToTable("BookPages", "books");
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
@@ -1844,6 +1936,52 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("Orphans", "media");
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.ReadingRoom", b =>
+                {
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("BookId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ControllerUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("GuestUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("HostUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Joined")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("PageId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("RequestUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Sequence")
+                        .IsConcurrencyToken()
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("Until")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("SpaceId", "BookId");
+
+                    b.HasIndex("Until");
+
+                    b.ToTable("ReadingRooms", "collaboration");
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Refresh", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2065,6 +2203,26 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("OurChapter.Domain.BookElementKey", b =>
+                {
+                    b.HasOne("OurChapter.Domain.BookPage", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "BookId", "PageId")
+                        .HasPrincipalKey("SpaceId", "BookId", "PageId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.BookPage", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Book", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "BookId")
+                        .HasPrincipalKey("SpaceId", "Id")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("OurChapter.Domain.Bookmark", b =>
                 {
                     b.HasOne("OurChapter.Domain.Book", null)
@@ -2249,6 +2407,16 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.HasOne("OurChapter.Infrastructure.Persistence.Session", null)
                         .WithMany()
                         .HasForeignKey("Session")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.ReadingRoom", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Book", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "BookId")
+                        .HasPrincipalKey("SpaceId", "Id")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });

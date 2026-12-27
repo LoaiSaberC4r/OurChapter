@@ -250,9 +250,22 @@ internal sealed class Backups(OurChapterDbContext db, Actor actor, Access access
                     await copy.Challenges.ExecuteUpdateAsync(u => u.SetProperty(c => c.Closed, true), ct);
                     Require(!await copy.Spaces.AnyAsync(s => !s.Restricted, ct) &&
                         !await copy.Sessions.AnyAsync(s => !s.Revoked, ct), "backup.restricted");
-                    var snapshot = await copy.Books.IgnoreQueryFilters(["ActorVisibility"]).Where(b => b.Deleted == null)
-                        .Select(b => b.Snapshot).FirstOrDefaultAsync(ct);
-                    if (snapshot != null) _ = Design.Parse(snapshot).Snapshot();
+                    var book = await copy.Books.IgnoreQueryFilters(["ActorVisibility"]).AsNoTracking()
+                        .Where(b => b.Deleted == null).FirstOrDefaultAsync(ct);
+                    if (book != null)
+                    {
+                        var assembled = await Application.Books.Studio.LoadDesign(copy, book.SpaceId, book, ct);
+                        _ = assembled.Snapshot();
+                        var latestRev = await copy.Revisions.IgnoreQueryFilters(["ActorVisibility"]).AsNoTracking()
+                            .Where(r => r.SpaceId == book.SpaceId && r.BookId == book.Id)
+                            .OrderByDescending(r => r.Number).Select(r => new { r.Number, r.Snapshot })
+                            .FirstOrDefaultAsync(ct);
+                        if (latestRev != null)
+                        {
+                            var replayed = await Application.Books.RevisionHistory.Read(copy, book.SpaceId, book.Id, latestRev.Number, latestRev.Snapshot, ct);
+                            _ = replayed.Snapshot();
+                        }
+                    }
                 }, ct, job.RestoreAt);
             }
             await Authorize(job, ct);

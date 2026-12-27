@@ -30,6 +30,27 @@ public static class RevisionHistory
         a.Chapter == b.Chapter && a.Details?.CoverSide == b.Details?.CoverSide &&
         a.Details?.ChapterId == b.Details?.ChapterId && a.Details?.Spread == b.Details?.Spread;
 
+    internal static async Task<int> FindCheckpoint(IStore db, Guid space, Guid book, int number, CancellationToken ct)
+    {
+        var first = Math.Max(1, number - MaxPatches);
+        var window = await db.Revisions.AsNoTracking()
+            .Where(r => r.SpaceId == space && r.BookId == book &&
+                r.Number >= first && r.Number < number)
+            .OrderByDescending(r => r.Number).Select(r => new { r.Number, Delta = r.Snapshot.StartsWith(Prefix) })
+            .ToListAsync(ct);
+        var expected = number - 1;
+        foreach (var prior in window)
+        {
+            if (prior.Number != expected--) return 0;
+            if (prior.Delta) continue;
+            return prior.Number;
+        }
+        return 0;
+    }
+
+    internal static string MakePatch(int checkpoint, int position, Canvas replacement) =>
+        JsonSerializer.Serialize(new Patch(1, checkpoint, position, replacement));
+
     internal static async Task<Revision> Compact(IStore db, Revision revision, Design previous,
         int position, Canvas replacement, CancellationToken ct)
     {
@@ -41,23 +62,9 @@ public static class RevisionHistory
         var pages = (Canvas[])previous.Pages.Clone();
         pages[position] = replacement;
         if (JsonSerializer.Serialize(previous with { Pages = pages }) != revision.Snapshot) return revision;
-        var first = Math.Max(1, revision.Number - MaxPatches);
-        var window = await db.Revisions.AsNoTracking()
-            .Where(r => r.SpaceId == revision.SpaceId && r.BookId == revision.BookId &&
-                r.Number >= first && r.Number < revision.Number)
-            .OrderByDescending(r => r.Number).Select(r => new { r.Number, Delta = r.Snapshot.StartsWith(Prefix) })
-            .ToListAsync(ct);
-        var checkpoint = 0;
-        var expected = revision.Number - 1;
-        foreach (var prior in window)
-        {
-            if (prior.Number != expected--) return revision;
-            if (prior.Delta) continue;
-            checkpoint = prior.Number;
-            break;
-        }
+        var checkpoint = await FindCheckpoint(db, revision.SpaceId, revision.BookId, revision.Number, ct);
         if (checkpoint == 0) return revision;
-        var json = JsonSerializer.Serialize(new Patch(1, checkpoint, position, replacement));
+        var json = MakePatch(checkpoint, position, replacement);
         return json.Length < revision.Snapshot.Length ? revision with { Snapshot = json } : revision;
     }
 

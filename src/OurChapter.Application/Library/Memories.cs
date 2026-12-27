@@ -169,9 +169,12 @@ public sealed class Memories(IStore db, Actor actor, TimeProvider clock, Operati
                 a.Deleted == null && (filter.MediaType == "voice" ? a.Voice : a.Kind == filter.MediaType) && x.Extras.Contains(a.Id)));
         if (filter.Book.HasValue)
         {
-            var json = Found(await db.Books.Where(b => b.Id == filter.Book && b.SpaceId == actor.Space && b.Deleted == null)
-                .Select(b => b.Snapshot).SingleOrDefaultAsync(ct));
-            var sources = Design.Parse(json).Pages.Select(p => p.SourceMemory).OfType<Guid>().Distinct().ToArray();
+            var book = Found(await db.Books.Where(b => b.Id == filter.Book && b.SpaceId == actor.Space && b.Deleted == null)
+                .Select(b => new { b.StorageVersion, b.Snapshot }).SingleOrDefaultAsync(ct));
+            var sources = book.StorageVersion == 1
+                ? await db.BookPages.AsNoTracking().Where(p => p.SpaceId == actor.Space && p.BookId == filter.Book && p.SourceMemory != null)
+                    .Select(p => p.SourceMemory!.Value).Distinct().ToArrayAsync(ct)
+                : Design.Parse(book.Snapshot).Pages.Select(p => p.SourceMemory).OfType<Guid>().Distinct().ToArray();
             q = q.Where(x => sources.Contains(x.Id));
         }
         if (filter.After is Guid cursor)

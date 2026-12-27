@@ -39,6 +39,7 @@ public static class Errors
             ["canvas.color"] = ("Enter a six-digit hexadecimal color", "أدخل لوناً سداسي الأرقام بالنظام الست عشري"),
             ["canvas.duplicate"] = ("Each element needs a unique ID", "يجب أن يكون لكل عنصر معرّف فريد"),
             ["canvas.large"] = ("The design exceeds the allowed size", "تجاوز التصميم الحجم المسموح"),
+            ["chapter.ambiguous"] = ("Multiple chapters share this name. Choose the chapter by its identifier", "توجد عدة فصول بهذا الاسم. اختر الفصل بواسطة معرّفه"),
             ["capsule.locked"] = ("This capsule is locked", "هذه الكبسولة مغلقة"),
             ["catalog.rights"] = ("Confirm permission to publish the artwork", "أكد امتلاك إذن نشر الصورة"),
         ["catalog.definition"] = ("Provide a valid template or theme definition", "أدخل تعريفاً صالحاً للقالب أو النسق"),

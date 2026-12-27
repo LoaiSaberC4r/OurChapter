@@ -48,7 +48,10 @@ public sealed class Purge(OurChapterDbContext db, Actor actor, TimeProvider time
         }
         else
         {
+            await db.ReadingRooms.Where(x => x.SpaceId == space.Id && x.BookId == id).ExecuteDeleteAsync(ct);
             await db.Bookmarks.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == space.Id && x.BookId == id).ExecuteDeleteAsync(ct);
+            await db.BookElementKeys.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == space.Id && x.BookId == id).ExecuteDeleteAsync(ct);
+            await db.BookPages.IgnoreQueryFilters(["ActorVisibility"]).Where(x => x.SpaceId == space.Id && x.BookId == id).ExecuteDeleteAsync(ct);
             db.RemoveRange(await db.Revisions.Where(x => x.SpaceId == space.Id && x.BookId == id).ToListAsync(ct));
             db.Remove(await db.Books.SingleAsync(x => x.SpaceId == space.Id && x.Id == id && x.Deleted != null, ct));
         }
