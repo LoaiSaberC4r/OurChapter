@@ -100,7 +100,14 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
     }
     public async Task Revoke(Guid id, CancellationToken ct)
     {
-        (await Get(id, ct)).Revoke();
+        var item = await Get(id, ct);
+        if (item.State == "queued")
+        {
+            var work = await db.Jobs.SingleOrDefaultAsync(x => x.Kind == "export" && x.UserId == actor.User &&
+                x.Target == id && !x.Done, ct);
+            work?.Cancel(time.GetUtcNow());
+        }
+        item.Revoke();
         await db.SaveChangesAsync(ct);
     }
     public async Task<Download> Download(Guid id, CancellationToken ct)

@@ -27,6 +27,7 @@ public static class Registration
         services.AddSingleton(workerOptions);
         services.AddSingleton(toolOptions);
         services.AddSingleton<HeavyWorkCoordinator>();
+        services.AddSingleton<ExplorerCache>().AddScoped<IExplorerState, ExplorerState>();
 
         services.AddSerilog((_, log) => log.MinimumLevel.Information()
             .MinimumLevel.Override("Microsoft", LogEventLevel.Fatal)

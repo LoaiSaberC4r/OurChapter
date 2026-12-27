@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 209 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 216 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -149,6 +149,8 @@ The 209 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/invitations/resend | Active membership or pending founder | — | 200 Receipt |
 | GET | /api/v1/journey | Active membership or pending founder | — | 200 JourneyStats |
 | GET | /api/v1/journey/{mode} | Active membership or pending founder | — (mode, year, location, offset) | 200 MemoryCard[] |
+| POST | /api/v1/journey/pin | Active membership or pending founder | PinSearch | 200 PinPage |
+| POST | /api/v1/journey/places | Active membership or pending founder | PlaceSearch | 200 Place[] |
 | GET | /api/v1/journey/places | Active membership or pending founder | — (search, offset, pins) | 200 Place[] |
 | GET | /api/v1/journey/review/{year} | Active membership or pending founder | — (year, offset) | 200 YearReview |
 | GET | /api/v1/locale | Account | — | 200 AnonymousTypeOfstringAndstringAndstringAndstringAndDateTimeOffsetAndstringAndstring |
@@ -175,9 +177,13 @@ The 209 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/memories/{id}/duplicate-suggestions | Active membership or pending founder | — (id) | 200 Match[] |
 | GET | /api/v1/memories/{id}/quality | Active membership or pending founder | — (id) | 200 Warning[] |
 | POST | /api/v1/memories/bulk-operations | Requester and active membership | BulkRequest | 202 Receipt |
+| GET | /api/v1/memories/bulk-operations | Requester and active membership | — (restore, offset) | 200 string[] |
 | GET | /api/v1/memories/bulk-operations/{id} | Requester and active membership | — (id) | 200 WorkStatus |
 | POST | /api/v1/memories/bulk-operations/{id}/cancel | Requester and active membership | — (id) | 200 Receipt |
 | GET | /api/v1/memories/bulk-operations/{id}/items | Requester and active membership | — (id, offset) | 200 ItemResult[] |
+| POST | /api/v1/memories/explore | Active membership or pending founder | Explore | 200 PageOfMemoryCard |
+| POST | /api/v1/memories/filters | Requester and active membership | Explore | 200 Receipt |
+| GET | /api/v1/memories/filters/{id} | Requester and active membership | — (id) | 200 Explore |
 | GET | /api/v1/notifications | Account | — (unread, offset) | 200 NoticeView[] |
 | DELETE | /api/v1/notifications/{id} | Account | — (id) | 200 integer or string |
 | POST | /api/v1/notifications/{id}/read | Account | — (id) | 200 — |
@@ -185,6 +191,7 @@ The 209 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/notifications/push | Account | — | 200 PushConfiguration |
 | POST | /api/v1/notifications/push | Account | Subscribe | 200 Receipt |
 | DELETE | /api/v1/notifications/push/{id} | Account | — (id) | 200 — |
+| POST | /api/v1/notifications/push/reconcile | Account | Subscribe | 200 Receipt |
 | POST | /api/v1/notifications/read-all | Account | — | 200 integer or string |
 | GET | /api/v1/notifications/unread | Account | — | 200 integer or string |
 | POST | /api/v1/privacy | Active membership or pending founder | PrivacyInput | 202 Receipt |

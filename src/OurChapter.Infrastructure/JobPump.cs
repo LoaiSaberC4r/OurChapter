@@ -43,10 +43,13 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
         catch { await deadline.CancelAsync(); throw; }
     }
 
-    public async Task<bool> Once(CancellationToken ct)
+    public async Task<bool> Once(CancellationToken ct, bool lightweightOnly = false)
     {
         var now = clock.GetUtcNow();
         var due = db.Jobs.Where(x => !x.Done && !x.Failed && x.Due <= now);
+        if (lightweightOnly)
+            due = due.Where(x => x.Kind == "push" || x.Kind == "deliver" || x.Kind == "capsule" ||
+                x.Kind == "comment" || x.Kind == "capsule-author" || x.Kind == "notify");
         var candidates = await due.OrderBy(x => x.Due).ThenBy(x => x.Id).Take(32)
             .Select(x => new { x.Id, x.Kind }).ToListAsync(ct);
         if (candidates.Count == 0) return false;
@@ -58,13 +61,22 @@ public sealed class JobPump(OurChapterDbContext db, TimeProvider clock, IEnumera
             if (!heavy.TryAcquire(candidate.Kind)) continue;
             var p = policies[candidate.Kind];
             // Range locks serialize the per-kind concurrency check across worker processes.
-            var claimed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            int claimed;
+            try
+            {
+                claimed = await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE [system].[Jobs] SET [Lease]={lease}, [Attempts]=[Attempts]+1, [MaxAttempts]={p.Attempts},
                    [Started]={now}, [Due]={now.AddSeconds(p.LeaseSeconds)}, [Failure]=NULL
                 WHERE [Id]={candidate.Id} AND [Done]=0 AND [Failed]=0 AND [Due]<={now}
                   AND (SELECT COUNT(*) FROM [system].[Jobs] WITH (UPDLOCK,HOLDLOCK)
                        WHERE [Kind]={candidate.Kind} AND [Lease] IS NOT NULL AND [Due]>{now} AND [Done]=0) < {p.Concurrency}
                 """, ct);
+            }
+            catch
+            {
+                heavy.Release(candidate.Kind);
+                throw;
+            }
             if (claimed == 1) { next = candidate.Id; claimedKind = candidate.Kind; break; }
             heavy.Release(candidate.Kind);
         }

@@ -61,10 +61,27 @@ public sealed class Operations(IStore db, Actor actor, TimeProvider clock) : ISl
         Target = op.Id,
         Due = clock.GetUtcNow()
     });
+    // Active jobs first, followed by recent outcomes. Expose no command payload.
+    public Task<List<Guid>> RecentBulk(bool restore, int offset, CancellationToken ct)
+    {
+        Require(offset >= 0);
+        var now = clock.GetUtcNow();
+        var since = now.AddDays(-7);
+        var eligible = from op in Mine
+                       join job in db.Jobs on op.Id equals job.Target
+                       where op.Kind == "bulk" && job.Kind == "bulk" && job.UserId == actor.User &&
+                           job.SpaceId == actor.Space && job.Retired == null && (op.Expires == null || op.Expires > now) &&
+                           (!job.Done && !job.Failed || (job.Completed ?? op.Created) >= since) &&
+                           op.Parameters != null && op.Parameters.Contains("\"Action\":\"restore\"") == restore
+                       orderby job.Done || job.Failed, op.Created descending, op.Id
+                       select op.Id;
+        return eligible.Skip(offset).Take(20).ToListAsync(ct);
+    }
+
     public async Task<WorkStatus> Status(Guid id, string kind, CancellationToken ct)
     {
         var row = await Get(id, kind, ct);
-        var job = await db.Jobs.AsNoTracking().SingleAsync(j => j.Target == id && j.Kind == kind && j.SpaceId == actor.Space && j.UserId == actor.User, ct);
+        var job = Found(await db.Jobs.AsNoTracking().SingleOrDefaultAsync(j => j.Target == id && j.Kind == kind && j.SpaceId == actor.Space && j.UserId == actor.User, ct));
         var counts = await Items(id).GroupBy(i => i.Outcome).Select(g => new { g.Key, Count = g.Count() }).ToListAsync(ct);
         var total = counts.Sum(g => g.Count);
         var done = counts.Where(g => g.Key != null).Sum(g => g.Count);

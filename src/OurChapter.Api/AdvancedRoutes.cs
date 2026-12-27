@@ -96,6 +96,7 @@ public static class AdvancedRoutes
         var bulk = memories.MapGroup("/bulk-operations");
         bulk.MapPost("/", async (BulkRequest request, Dispatcher d, CancellationToken ct) =>
             TypedResults.Accepted((string?)null, await d.Send<BulkRequest, Receipt>(request, ct)));
+        bulk.MapGet("/", (bool restore, int? offset, Operations h, CancellationToken ct) => h.RecentBulk(restore, offset ?? 0, ct));
         Track(bulk, "bulk");
     }
     private static void Track(RouteGroupBuilder routes, string kind)

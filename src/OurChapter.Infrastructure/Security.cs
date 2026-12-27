@@ -57,8 +57,9 @@ public sealed partial class Access(OurChapterDbContext db, Actor actor, TimeProv
     public async Task<bool> Bind(Guid user, Guid session, CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        var account = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == user && !x.Suspended && !x.ErasureRequested && x.EmailConfirmed, ct);
-        if (account is null || !await db.Sessions.AnyAsync(x => x.Id == session && x.UserId == user && !x.Revoked && x.Until > now, ct)) return false;
+        var account = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == user && !x.Suspended && !x.ErasureRequested && x.EmailConfirmed &&
+            db.Sessions.Any(s => s.Id == session && s.UserId == user && !s.Revoked && s.Until > now), ct);
+        if (account is null) return false;
         actor.Preferences(account.Muted);
         actor.Bind(user, session, await Membership(user, ct), account.NormalizedEmail!, account.Language, account.Zone);
         return true;

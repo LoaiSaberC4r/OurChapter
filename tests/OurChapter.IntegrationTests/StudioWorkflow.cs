@@ -1,4 +1,8 @@
 using System.Net;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using OurChapter.Infrastructure.Media;
+using OurChapter.Infrastructure.Persistence;
 using System.Net.Http.Json;
 using OurChapter.Application;
 using OurChapter.Application.Books;
@@ -11,6 +15,51 @@ namespace OurChapter.IntegrationTests;
 
 public sealed partial class Flows
 {
+    [Fact]
+    public async Task RevokeQueuedPrintCancelsJobAndBlocksDownload()
+    {
+        using var c = FreshClient();
+        await WithMemory(c);
+        var design = new Design("Cancel", [new(Guid.NewGuid(), 500, 500, [new(Guid.NewGuid(), "text", 0, 0, 300, 100, 1, Text: "Test")])]);
+        var book = await Create(c, "books", new NewBook(Guid.NewGuid(), design));
+        var job = await Create(c, "exports", new OutputRequest(Guid.NewGuid(), "pdf", book.Id));
+        (await c.DeleteAsync(Api + $"exports/{job.Id}", Ct)).EnsureSuccessStatusCode();
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        Assert.True(await db.Jobs.AnyAsync(x => x.Target == job.Id && x.Cancelled && x.Done, Ct));
+        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync(Api + $"exports/{job.Id}/download", Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task FailedPrintDiscardsPrivatePartsAndDoesNotPromote()
+    {
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires browser");
+        using var c = FreshClient();
+        var (_, photo, _) = await WithMemory(c);
+        var design = new Design("Fault", [new(Guid.NewGuid(), 500, 500, [new(Guid.NewGuid(), "photo", 0, 0, 300, 300, 1, Media: photo)])]);
+        var book = await Create(c, "books", new NewBook(Guid.NewGuid(), design));
+        var job = await Create(c, "exports", new OutputRequest(Guid.NewGuid(), "pdf", book.Id, new("A4", false, false), 1));
+        using var scope = app.Services.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<IPrivateVolume>();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var before = Directory.GetFiles(files.Root, "*.tmp").ToHashSet();
+        var thumb = files.FilePath(photo, "thumb");
+        File.Move(thumb, thumb + ".offline");
+        try
+        {
+            await ProcessJobs();
+            Assert.True(await db.Jobs.AsNoTracking().AnyAsync(x => x.Target == job.Id && x.Attempts > 0 && !x.Done, Ct));
+            Assert.Empty(Directory.GetFiles(files.Root, "*.tmp").Except(before));
+            Assert.False(File.Exists(files.FilePath(job.Id, "pdf")));
+            Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync(Api + $"exports/{job.Id}/download", Ct)).StatusCode);
+        }
+        finally
+        {
+            File.Move(thumb + ".offline", thumb);
+            (await c.DeleteAsync(Api + $"exports/{job.Id}", Ct)).EnsureSuccessStatusCode();
+        }
+    }
+
     [Theory]
     [InlineData(false, "A4", false)]
     [InlineData(true, "square", true)]

@@ -10,8 +10,15 @@ using static System.FormattableString;
 namespace OurChapter.Infrastructure.Publishing;
 
 public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateVolume files, IConfiguration config, IQrEncoder encoder,
-    Application.Library.StorageLimits limits, MediaToolOptions tools, WorkerOptions workerOptions)
+    Application.Library.StorageLimits limits, MediaToolOptions tools, WorkerOptions workerOptions, Application.Library.IStorageCapacity capacity)
 {
+    private static readonly System.Diagnostics.DiagnosticListener Phases = new("OurChapter.Print");
+
+    private static void Mark(string phase, long scratchBytes = 0)
+    {
+        if (Phases.IsEnabled(phase)) Phases.Write(phase, scratchBytes);
+    }
+
     public static bool BelowPrintResolution(int width, int height, double boxWidthMm, double boxHeightMm, bool fullSize, int thumbnail = 480)
     {
         if (width <= 0 || height <= 0 || boxWidthMm <= 0 || boxHeightMm <= 0) return true;
@@ -46,8 +53,81 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
             html.Append("<span style='position:relative'>").Append(WebUtility.HtmlEncode(literal)).Append("</span>");
     }
 
+    // The page remains offline with scripts disabled. Only pre-authorized
+    // private files enter this isolated context. No filesystem URL handler.
+    private static async Task PrintPart(IBrowser browser, string html,
+        Dictionary<string, (string Path, string Mime)> images, Stream destination, CancellationToken ct)
+    {
+        await using var context = await browser.NewContextAsync(new() { JavaScriptEnabled = false, Offline = true }).WaitAsync(ct);
+        var page = await context.NewPageAsync().WaitAsync(ct);
+        await page.RouteAsync("**/*", route => route.AbortAsync()).WaitAsync(ct);
+        await page.SetContentAsync(html).WaitAsync(ct);
+        Mark("print.dom");
+        var protocol = await context.NewCDPSessionAsync(page).WaitAsync(ct);
+
+        async Task<System.Text.Json.JsonElement> Send(string method, Dictionary<string, object>? parameters = null) =>
+            await protocol.SendAsync(method, parameters).WaitAsync(ct) ?? throw new InvalidDataException("Missing browser result.");
+
+        if (images.Count != 0)
+        {
+            // Pass paths directly to Chromium, never as route bodies. Object
+            // URLs share the original file across placements within this batch.
+            var root = (await Send("DOM.getDocument", new() { ["depth"] = 0 })).GetProperty("root");
+            var input = await Send("DOM.querySelector", new()
+            {
+                ["nodeId"] = root.GetProperty("nodeId").GetInt32(), ["selector"] = "input[type=file]"
+            });
+            await Send("DOM.setFileInputFiles", new()
+            {
+                ["nodeId"] = input.GetProperty("nodeId").GetInt32(), ["files"] = images.Values.Select(x => x.Path).ToArray()
+            });
+            await page.EvaluateAsync("""
+                async entries => {
+                    const input = document.querySelector('input');
+                    const urls = new Map(entries.map(([key, mime], i) => {
+                        const file = input.files[i];
+                        return [key, URL.createObjectURL(file.slice(0, file.size, mime))];
+                    }));
+                    input.remove();
+                    for (const image of document.querySelectorAll('[data-asset]'))
+                        image.src = urls.get(image.dataset.asset);
+                    await Promise.all(Array.from(document.images, image => image.decode()));
+                }
+                """, images.Select(pair => new[] { pair.Key, pair.Value.Mime }).ToArray()).WaitAsync(ct);
+        }
+        if (!await page.EvaluateAsync<bool>("Array.from(document.images).every(i => i.complete && i.naturalWidth > 0)").WaitAsync(ct))
+            throw new InvalidDataException("Missing printable image.");
+
+        // Match Playwright's print defaults. Limit each base64 message to
+        // 32 KiB and close the context before PdfPig opens the seekable part.
+        Mark("print.loaded");
+        var result = await Send("Page.printToPDF", new()
+        {
+            ["transferMode"] = "ReturnAsStream", ["printBackground"] = true, ["preferCSSPageSize"] = true,
+            ["paperWidth"] = 8.5, ["paperHeight"] = 11, ["generateTaggedPDF"] = false,
+            ["marginTop"] = 0, ["marginRight"] = 0, ["marginBottom"] = 0, ["marginLeft"] = 0
+        });
+        Mark("print.rendered");
+        var handle = result.GetProperty("stream").GetString() ?? throw new InvalidDataException();
+        var args = new Dictionary<string, object> { ["handle"] = handle, ["size"] = 24 * 1024 };
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var chunk = await Send("IO.read", args);
+            var data = chunk.GetProperty("data");
+            if (!data.ValueEquals(""))
+            {
+                if (!chunk.GetProperty("base64Encoded").GetBoolean()) throw new InvalidDataException();
+                await destination.WriteAsync(data.GetBytesFromBase64(), ct);
+            }
+            if (chunk.GetProperty("eof").GetBoolean()) break;
+        }
+        await Send("IO.close", new() { ["handle"] = handle });
+    }
+
     public async Task<string?> Render(Design design, PrintSettings options, string path, CancellationToken ct)
     {
+        Mark("print.start");
         var pages = design.Pages.Where(p => options.Pages == null || options.Pages.Contains(p.Id)).ToArray();
         var ids = pages.SelectMany(p => p.Elements).Where(e => e.Kind is "photo" or "video").Select(e => e.Media!.Value).Distinct().ToArray();
         var assets = await db.Assets.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Scope == "shared" && ids.Contains(x.Id) && x.State == "ready" && x.Deleted == null)
@@ -57,8 +137,8 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         var codes = await Application.Publishing.Publishing.EligibleCodes(db, actor.Space, qrIds).AsNoTracking().ToDictionaryAsync(q => q.Id, ct);
         var (w, h) = options.Size switch { "A4" => (210, 297), "A5" => (148, 210), _ => (210, 210) };
         if (options.Landscape) (w, h) = (h, w);
-        var html = new StringBuilder("<!DOCTYPE html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; img-src data: https://objects.invalid; style-src 'unsafe-inline'\">");
-        html.Append($"<style>@page{{size:{w}mm {h}mm;margin:0}}body{{margin:0}}section{{break-after:page;position:relative;width:{w}mm;height:{h}mm;overflow:hidden}}section:last-child{{break-after:auto}}img{{width:100%;height:100%;object-fit:contain}}div{{position:absolute;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}}</style>");
+        var html = new StringBuilder("<!DOCTYPE html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'\">");
+        html.Append($"<style>@page{{size:{w}mm {h}mm;margin:0}}body{{margin:0}}section{{break-after:page;position:relative;width:{w}mm;height:{h}mm;overflow:hidden}}section:last-child{{break-after:auto}}img{{width:100%;height:100%;object-fit:contain}}div{{position:absolute;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}}</style><input type=file multiple hidden>");
         var header = html.Length;
         bool warn = false;
         int number = 0, batchPages = 0;
@@ -78,6 +158,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         var maxBatchPixels = lowResource ? 16_000_000L : 48_000_000L;
         using var runtime = await Playwright.CreateAsync();
         await using var browser = await runtime.Chromium.LaunchAsync(launchOptions);
+        Mark("print.browser");
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         using var writer = new PdfDocumentBuilder(output, disposeStream: false);
         var copy = new PdfDocumentBuilder.AddPageOptions { KeepAnnotations = true };
@@ -86,22 +167,21 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         // next group. A single canvas stays intact for stacking and font shaping.
         async Task Flush()
         {
-            await using var context = await browser.NewContextAsync(new() { JavaScriptEnabled = false, Offline = true });
-            var tab = await context.NewPageAsync();
-            await tab.RouteAsync("**/*", route => images.TryGetValue(route.Request.Url, out var image)
-                ? route.FulfillAsync(new() { Path = image.Path, ContentType = image.Mime })
-                : route.AbortAsync());
-            await tab.SetContentAsync(html.ToString()).WaitAsync(ct);
-            if (!await tab.EvaluateAsync<bool>("Array.from(document.images).every(i => i.complete && i.naturalWidth > 0)").WaitAsync(ct))
-                throw new InvalidDataException("Missing printable image.");
-            var data = await tab.PdfAsync(new() { PrintBackground = true, PreferCSSPageSize = true }).WaitAsync(ct);
-            using var part = PdfDocument.Open(data);
+            ct.ThrowIfCancellationRequested();
+            await using var spool = new FileStream(files.FilePath(Guid.NewGuid(), "tmp"), FileMode.CreateNew,
+                FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+            await PrintPart(browser, html.ToString(), images, spool, ct);
+            await capacity.EnsureAvailable(checked(output.Length + spool.Length * 2), ct);
+            Mark("print.spooled", output.Length + spool.Length);
+            spool.Position = 0;
+            using var part = PdfDocument.Open(spool);
             if (part.NumberOfPages != batchPages) throw new InvalidDataException("Unexpected printed page count.");
             for (var p = 1; p <= batchPages; p++)
             {
                 ct.ThrowIfCancellationRequested();
                 writer.AddPage(part, p, copy);
             }
+            Mark("print.merged", output.Length + spool.Length);
             html.Length = header;
             images.Clear();
             batchPages = 0;
@@ -109,13 +189,17 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         }
         foreach (var page in pages)
         {
-            var pagePixels = page.Elements.Where(e => e.Print && e.Kind is "photo" or "video")
-                .Select(e => e.Media!.Value).Distinct().Where(assets.ContainsKey)
-                .Sum(id => options.HighQuality && assets[id].Kind == "photo"
-                    ? (long)assets[id].Width * assets[id].Height : (long)limits.Thumbnail * limits.Thumbnail);
-            if (batchPages != 0 && (batchPages >= maxBatchPages || pixels + pagePixels > maxBatchPixels || html.Length > 2_000_000))
+            var printed = page.Elements.Where(e => e.Print && e.Kind is "photo" or "video")
+                .Select(e => e.Media!.Value).Distinct().Where(assets.ContainsKey).ToArray();
+            long Cost(Guid id) => options.HighQuality && assets[id].Kind == "photo"
+                ? (long)assets[id].Width * assets[id].Height : (long)limits.Thumbnail * limits.Thumbnail;
+            var extra = printed.Where(id => !images.ContainsKey(id.ToString("N"))).Sum(Cost);
+            if (batchPages != 0 && (batchPages >= maxBatchPages || pixels + extra > maxBatchPixels || html.Length > 2_000_000))
+            {
                 await Flush();
-            pixels += pagePixels;
+                extra = printed.Sum(Cost);
+            }
+            pixels += extra;
             batchPages++;
             var scale = Math.Min((double)w / page.Width, (double)h / page.Height);
             page.Validate();
@@ -137,9 +221,9 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                         var mime = high && !heic ? asset.Mime : "image/jpeg";
                         if (BelowPrintResolution(asset.Width, asset.Height, element.Width * scale, element.Height * scale, high, limits.Thumbnail))
                             warn = true;
-                        var url = "https://objects.invalid/" + asset.Id;
+                        var url = asset.Id.ToString("N");
                         images[url] = (files.FilePath(high ? asset.Id : asset.PreviewKey ?? asset.Id, high ? heic ? "print" : "original" : "thumb"), mime);
-                        html.Append("<img src='").Append(url).Append("'>");
+                        html.Append("<img data-asset='").Append(url).Append("'>");
                     }
                     else html.Append("▧");
                 }
@@ -149,9 +233,10 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                     Require(element.Width * scale >= 25 && x >= 0 && y >= 0 &&
                         x + element.Width * scale <= w + 1e-7 && y + element.Height * scale <= h + 1e-7, "qr.invalid");
                     using var stream = encoder.Encode(code.Id, Math.Max(8, code.Scale), code.Color);
-                    using var bytes = new MemoryStream();
-                    await stream.CopyToAsync(bytes, ct);
-                    html.Append("<img style='width:100%;height:100%' src='data:image/png;base64,").Append(Convert.ToBase64String(bytes.ToArray())).Append("'>");
+                    if (stream is not MemoryStream buffer || !buffer.TryGetBuffer(out var bytes))
+                        throw new InvalidDataException("Invalid QR buffer.");
+                    html.Append("<img style='width:100%;height:100%' src='data:image/png;base64,")
+                        .Append(Convert.ToBase64String(bytes.Array!, bytes.Offset, bytes.Count)).Append("'>");
                 }
                 else if (element.Kind is "frame" or "shape" or "sticker" or "decoration") Artwork(html, element);
                 else html.Append(WebUtility.HtmlEncode(element.PrintFallback ?? element.Text ?? element.Icon ?? (element.Kind switch
@@ -174,6 +259,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
             html.Append("</section>");
         }
         if (batchPages > 0) await Flush();
+        Mark("print.complete", output.Length);
         return warn ? "print.resolution" : null;
     }
 }

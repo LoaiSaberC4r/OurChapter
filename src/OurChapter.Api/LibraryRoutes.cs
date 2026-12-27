@@ -45,6 +45,9 @@ public static class LibraryRoutes
         categories.MapPost("/", (CategoryInput r, Categories h, CancellationToken ct) => h.Save(null, r, ct));
         categories.MapPut("/{id:guid}", (Guid id, CategoryInput r, Categories h, CancellationToken ct) => h.Save(id, r, ct));
         var memories = api.MapGroup("/memories").WithTags("Memories");
+        memories.MapPost("/explore", (Explore filter, Dispatcher d, CancellationToken ct) => d.Send<Explore, Page<MemoryCard>>(filter, ct));
+        memories.MapPost("/filters", (Explore filter, IExplorerState h) => h.Remember(filter));
+        memories.MapGet("/filters/{id:guid}", (Guid id, IExplorerState h, CancellationToken ct) => h.Restore(id, ct));
         memories.MapGet("/", ([AsParameters] Explore filter, Dispatcher d, CancellationToken ct) => d.Send<Explore, Page<MemoryCard>>(filter, ct));
         memories.MapGet("/{id:guid}", (Guid id, Memories h, CancellationToken ct) => h.Get(id, ct));
         memories.MapPost("/", (MemoryContent r, Guid? operation, Dispatcher d, Actor a, LiveChanges events, CancellationToken ct) => Save(new(null, 0, r, operation), d, a, events, ct));

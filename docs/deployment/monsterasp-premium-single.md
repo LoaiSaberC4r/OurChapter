@@ -8,9 +8,9 @@ This runbook documents deploying OurChapter (Angular frontend + .NET 10 API with
 
 1. **Hosting Runtime:** Select **.NET 10** (In-Process IIS via `AspNetCoreModuleV2`, `win-x64`).
 2. **AlwaysRunning:** Open a MonsterASP.NET support ticket requesting **AlwaysRunning** on the website app pool so IIS does not shut down the embedded background worker and SignalR connections after idle timeouts.
-3. **WebSockets:** Enable WebSockets in the MonsterASP.NET control panel. `deploy/monsterasp/web.config` intentionally omits `<webSocket>` (and never uses invalid `<webSockets>`) so IIS inherits the provider configuration without triggering locked-section `500.19` errors. SignalR negotiates WebSockets where supported and supports header-authenticated Long Polling.
+3. **WebSockets:** Confirm proxy transport settings with the host. WebSockets are optional for the current Angular client. `deploy/monsterasp/web.config` intentionally omits `<webSocket>` (and never uses invalid `<webSockets>`) so IIS inherits the provider configuration without triggering locked-section `500.19` errors. The Angular client uses negotiated header-authenticated Long Polling. Verify that the proxy preserves Authorization on every poll, accepts DELETE and allows long responses. No query token is needed.
 4. **HTTPS Certificate:** Enable Free Let's Encrypt SSL (or custom TLS certificate) and enforce HTTPS redirection.
-5. **Hosted SQL Server:** Create the 2 GB SQL Server database and record its server hostname, database name, user, and password. Enable daily automated `.bak` backups in the control panel.
+5. **Hosted SQL Server:** Confirm the assigned database quota, encryption and backup capabilities. Use the DNS hostname covered by the server certificate. Keep database credentials in the private configuration.
 6. **Filesystem Permissions:** Confirm the IIS application pool identity has **Read/Write/Modify** access ONLY to the private directories outside `wwwroot`.
 
 ## 2. Private Directory Layout (Outside `wwwroot`)
@@ -86,6 +86,14 @@ Start from `deploy/monsterasp/appsettings.MonsterAsp.template.json` (never commi
 
 ClamAV has been removed completely from runtime and development infrastructure. Upload security relies on compensating controls: MIME/magic-byte signature verification, file size and duration bounds, pixel decompression caps, `ffprobe` codec verification, safe attachment XML/PDF/ZIP checks (entry count, expansion ratio, path traversal, macro blocking), private non-executable storage outside `wwwroot`, `X-Content-Type-Options: nosniff`, and bounded external process execution. **These controls do not provide equivalent antivirus or signature-based malware scanning coverage.**
 
+## 6.1 Release and capacity gates
+
+Use a new empty staging directory for each invocation of `scripts/publish-monsterasp.ps1`. Keep its sibling SQL script outside the site. Verify backups and apply that idempotent script before switching binaries. Never place private configuration or diagnostic samples in the site. Environment variables override the external JSON, which overrides bundled defaults. Ensure the external settings, persistent Data Protection certificate and private key ring survive an app pool restart.
+
+Use the SQL endpoint name covered by the certificate SAN and a chain trusted by the worker. Verify the encrypted connection from the intended worker identity before enabling traffic. A chain rejection on developer SQL Express blocks a local Production startup. The Data Protection certificate cannot establish database trust. Require explicit evidence of private volume and database encryption. Never copy simulated fixture flags to a host.
+
+Start with Embedded / LowResource and measure the provider's private byte and aggregate child limits separately. Verify permission to start the sandboxed Chromium executable, bundled Playwright driver, FFmpeg and FFprobe. The worker needs a writable private temp directory and enough free space for in-flight exports, retained downloads and derivatives. Verify app-pool preload, idle timeout, recycle overlap, CPU, request timeouts, upload limits and outbound provider access. Recheck worker registration and cache headers for `/push-worker.js` after an upgrade. Verify API and hub errors remain outside the SPA fallback.
+
 ## 7. Post-Deployment Verification
 
 1. `GET https://<domain>/health/live` -> `200 Healthy`
@@ -99,6 +107,6 @@ ClamAV has been removed completely from runtime and development infrastructure. 
 
 Shared hosted SQL Server does not grant `BACKUP DATABASE TO DISK` / `RESTORE DATABASE` filesystem permissions.
 
-- **Database:** Rely on MonsterASP.NET automated daily SQL backups (14-day retention) plus manual `.bak` exports from the control panel before every migration/release.
+- **Database:** Confirm provider backup frequency, retention, restore procedure and manual exports before launch. Obtain and validate a recovery point before each migration or release.
 - **Private Media & Keys:** Run `scripts/backup-private-assets.ps1` periodically (and before upgrades) to archive `Storage:Root` and `Keys:Path`, encrypt the archives offline, and store the key archive independently from media and database backups.
 - **Rollback:** Set `RecoveryHold=true` before restoring any historical backup, restore the matching SQL `.bak` and media archive, reconcile post-backup deletions/privacy holds/revocations, and redeploy the previous release artifact before lifting `RecoveryHold`.

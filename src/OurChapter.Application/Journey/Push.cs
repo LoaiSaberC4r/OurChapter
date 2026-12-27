@@ -6,5 +6,6 @@ public interface IPush
 {
     PushConfiguration Configuration();
     Task<Receipt> OptIn(Subscribe input, CancellationToken ct);
+    Task<Receipt> Reconcile(Subscribe input, CancellationToken ct);
     Task OptOut(Guid id, CancellationToken ct);
 }

@@ -9,11 +9,17 @@ internal sealed class WorkerServicesMarker;
 internal sealed class JobWorkerService(
     IServiceScopeFactory scopes,
     WorkerOptions options,
+    HeavyWorkCoordinator heavy,
     ILogger<JobWorkerService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("Background worker started in {Mode} mode ({Profile} profile)", options.Mode, options.Profile);
+        await Task.WhenAll(Pump(false, stoppingToken), Pump(true, stoppingToken));
+    }
+
+    private async Task Pump(bool lightweightOnly, CancellationToken stoppingToken)
+    {
         var minDelay = options.EffectiveMinPollIntervalMs;
         var maxDelay = options.EffectiveMaxPollIntervalMs;
         var currentDelay = minDelay;
@@ -21,11 +27,18 @@ internal sealed class JobWorkerService(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                // Avoid extra idle queries. Give short notification work an independent
+                // scope while the primary loop is inside a long render or transcode.
+                if (lightweightOnly && !heavy.Active)
+                {
+                    await Task.Delay(Math.Min(maxDelay, 2000), stoppingToken);
+                    continue;
+                }
                 var processed = false;
                 try
                 {
                     await using var scope = scopes.CreateAsyncScope();
-                    processed = await scope.ServiceProvider.GetRequiredService<JobPump>().Once(stoppingToken);
+                    processed = await scope.ServiceProvider.GetRequiredService<JobPump>().Once(stoppingToken, lightweightOnly);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -49,7 +62,7 @@ internal sealed class JobWorkerService(
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         finally
         {
-            logger.LogInformation("Background worker stopped");
+            if (!lightweightOnly) logger.LogInformation("Background worker stopped");
         }
     }
 }

@@ -29,7 +29,7 @@ function Get-OperationAccess([string]$method,[string]$path) {
         '/admin/audit' {return "audit.read"}
         '/admin/jobs/\{id\}/retry' {return "jobs.retry"}
         '/admin/jobs' {return "jobs.manage"}
-        '/(imports|search/saved|books/generation/jobs|memories/bulk-operations)' {return "Requester and active membership"}
+        '/(imports|search/saved|books/generation/jobs|memories/(bulk-operations|filters))' {return "Requester and active membership"}
         '/notifications/\{id\}/target$' {return "Recipient and current target access"}
         '/privacy/\{id\}' {return "Claimant only"}
         '/(account|auth/logout|locale|catalog|notifications|support)' {return "Account"}
@@ -68,7 +68,7 @@ $rows = foreach ($path in $spec.paths.Keys | Sort-Object) {
         "| $($verb.ToUpperInvariant()) | $path | $access | $body | $status $output |"
     }
 }
-if ($rows.Count -ne 209) {throw "Unexpected v1 operation count $($rows.Count)"}
+if ($rows.Count -ne 216) {throw "Unexpected v1 operation count $($rows.Count)"}
 @("# REST operation inventory", "", "The $($rows.Count) operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.", "", "| Method | Route | Required access | Input | Success |","|---|---|---|---|---|") + $rows |
     Set-Content (Join-Path $directory 'Operations.md') -Encoding utf8
 $target = Join-Path $directory 'openapi-v1.json'

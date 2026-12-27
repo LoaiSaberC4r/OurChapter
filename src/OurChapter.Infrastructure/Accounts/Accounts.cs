@@ -8,7 +8,7 @@ using System.Text;
 namespace OurChapter.Infrastructure.Accounts;
 
 internal sealed partial class Accounts(OurChapterDbContext db, UserManager<Account> users, Actor actor, TimeProvider time,
-    Tokens tokens, SecurityOptions options, IEmailOutbox outbox) : IAccounts
+    Tokens tokens, SecurityOptions options, IEmailOutbox outbox, ExplorerCache explorer) : IAccounts
 {
     private DateTimeOffset Now => time.GetUtcNow();
     private static Rule Denied() => new("auth.denied", 401);

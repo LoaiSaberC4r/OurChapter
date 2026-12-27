@@ -103,6 +103,7 @@ internal sealed partial class Accounts
         item.Revoked = true;
         Record(actor.User, "logout", id);
         await db.SaveChangesAsync(ct);
+        explorer.Forget(actor.User);
     }
     public async Task RevokeSessions(bool includeCurrent, CancellationToken ct)
     {
@@ -114,6 +115,7 @@ internal sealed partial class Accounts
         Record(actor.User, includeCurrent ? "sessions.revoked" : "sessions.others");
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        explorer.Forget(actor.User);
     }
     public async Task<SecuritySummary> Summary(CancellationToken ct)
     {
