@@ -47,6 +47,24 @@ public class StudioV2Tests
         Assert.Equal(second.Snapshot, book.Navigate(3, user, Guid.NewGuid(), first, second, true).Snapshot);
     }
 
+    [Theory]
+    [InlineData("ltr", 0, -800)]
+    [InlineData("rtl", -800, 0)]
+    public void PanoramaRequiresOneConsistentCropAndPhysicalOrder(string direction, int x, int other)
+    {
+        var pair = Guid.NewGuid();
+        var a = new Element(Guid.NewGuid(), "photo", x, 0, 1600, 1132, -1, Media: Guid.NewGuid(),
+            Style: new(Fit: "cover", Zoom: 2, Locked: true), Panorama: true);
+        var b = a with { Id = Guid.NewGuid(), X = other };
+        Canvas Half(Element e) => Page(e) with { Details = new(Spread: pair) };
+        var design = new Design("Scene", [Half(a), Half(b)], Binding: new(direction, []));
+        Assert.Equal(a.Media, Assert.Single(Design.Parse(design.Snapshot()).MediaIds()));
+        foreach (var invalid in new[] { b with { X = x }, b with { Media = Guid.NewGuid() },
+            b with { Panorama = false }, b with { Style = b.Style! with { PanX = .3 } } })
+            Assert.Throws<Rule>(() => (design with { Pages = [Half(a), Half(invalid)] }).Snapshot());
+        Assert.Throws<Rule>(() => Page(a).Validate());
+    }
+
     [Fact]
     public void InvalidReferencesAndCropsFailBeforeSaving()
     {

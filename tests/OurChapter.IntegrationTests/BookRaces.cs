@@ -23,6 +23,15 @@ public sealed partial class Flows
     }
 
     [Fact]
+    public void PrintResolutionAccountsForFillAndZoom()
+    {
+        var cover = new Domain.Appearance(Fit: "cover");
+        Assert.True(Infrastructure.Publishing.PrintRenderer.BelowPrintResolution(1200, 600, 101.6, 101.6, true, crop: cover));
+        Assert.False(Infrastructure.Publishing.PrintRenderer.BelowPrintResolution(1200, 1200, 101.6, 101.6, true, crop: cover));
+        Assert.True(Infrastructure.Publishing.PrintRenderer.BelowPrintResolution(1200, 1200, 101.6, 101.6, true, crop: cover with { Zoom = 2 }));
+    }
+
+    [Fact]
     public async Task ResizingRequiresAnAuthorizedFullLayoutPreview()
     {
         Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires browser");

@@ -13,6 +13,46 @@ namespace OurChapter.IntegrationTests;
 public sealed partial class Flows
 {
     [Fact]
+    public async Task StudioPrintsPanoramaInBindingOrderAndIndependently()
+    {
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires browser");
+        using var client = FreshClient();
+        var (space, _, _) = await WithMemory(client);
+        var user = (await client.GetFromJsonAsync<Application.Accounts.Profile>(Api + "account", Ct))!.Id;
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var files = scope.ServiceProvider.GetRequiredService<Infrastructure.Media.PrivateStorage>();
+        // Synthetic 128x64 image, red left and blue right.
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAIAAAABACAIAAABdtOgoAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAq0lEQVR4nO3RAQnAMBDAwC+rf8cdk3GU5RQEss7c7Zl3brZ1wN81AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBoz1ASjHAvxtVz5tAAAAAElFTkSuQmCC");
+        var photo = Asset.Start(user, space, "shared", "image/png", png.Length, DateTimeOffset.UtcNow);
+        photo.Append(0, png.Length);
+        photo.Process(128, 64);
+        await File.WriteAllBytesAsync(files.FilePath(photo.Id, "original"), png, Ct);
+        db.Assets.Add(photo);
+        await db.SaveChangesAsync(Ct);
+        var pair = Guid.NewGuid();
+        Canvas Half(int x) => new(Guid.NewGuid(), 800, 800, [
+            new(Guid.NewGuid(), "photo", x, 0, 1600, 800, -1, Media: photo.Id,
+                Style: new(Fit: "cover", Locked: true), Panorama: true)
+        ], Schema: 2, Details: new(Spread: pair));
+        var design = new Design("Spread", [Half(-800), Half(0)], Size: "square", Binding: new("rtl", []));
+        var book = await Create(client, "books", new NewBook(Guid.NewGuid(), design));
+        var warnings = await client.GetFromJsonAsync<Application.Library.Warning[]>(Api + $"books/{book.Id}/quality", Ct);
+        Assert.DoesNotContain(warnings!, w => w.Code == "canvas.bounds");
+        foreach (var both in new[] { true, false })
+        {
+            var options = new PrintSettings("square", HighQuality: true, Pages: both ? null : [design.Pages[1].Id]);
+            var job = await Create(client, "exports", new OutputRequest(Guid.NewGuid(), "pdf", book.Id, options));
+            await ProcessJobs();
+            var bytes = await client.GetByteArrayAsync(Api + $"exports/{job.Id}/download", Ct);
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open(bytes);
+            Assert.Equal(both ? 2 : 1, pdf.NumberOfPages);
+            if (Environment.GetEnvironmentVariable("OC_REPORT_DIR") is string dir)
+                await File.WriteAllBytesAsync(Path.Combine(dir, both ? "pair.sample" : "half.sample"), bytes, Ct);
+        }
+    }
+
+    [Fact]
     public async Task StudioReplaysCheckpointsForHistoryUndoRestoreAndPrint()
     {
         Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires browser");

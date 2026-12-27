@@ -188,7 +188,7 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
             var scale = Math.Min((double)w / page.Width, (double)h / page.Height);
             foreach (var e in page.Elements)
             {
-                if (e.X < 0 || e.Y < 0 || e.X + e.Width > page.Width || e.Y + e.Height > page.Height)
+                if (!e.Panorama && (e.X < 0 || e.Y < 0 || e.X + e.Width > page.Width || e.Y + e.Height > page.Height))
                     warnings.Add(new("canvas.bounds", e.Id));
                 if (e.Kind == "placeholder") warnings.Add(new("media.missing", e.Id));
                 if (e.Qr is Guid qr && (!eligible.Contains(qr) || e.Print && e.Width * scale < 25))
@@ -200,7 +200,7 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
                     warnings.Add(new("print.resolution", e.Id));
                 if (e.Kind == "text" && e.Text is string text && Composer.Split(text, e.Width, e.Height, e.FontSize).Skip(1).Any())
                     warnings.Add(new("text.overflow", e.Id));
-                if (e.Kind is "photo" or "text" && page.Elements.Any(other => other.Id != e.Id && other.Layer <= e.Layer && other.Kind is "photo" or "text" &&
+                if (!e.Panorama && e.Kind is "photo" or "text" && page.Elements.Any(other => !other.Panorama && other.Id != e.Id && other.Layer <= e.Layer && other.Kind is "photo" or "text" &&
                     other.X < e.X + e.Width && other.X + other.Width > e.X && other.Y < e.Y + e.Height && other.Y + other.Height > e.Y))
                     warnings.Add(new("canvas.overlap", e.Id));
             }

@@ -19,11 +19,12 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         if (Phases.IsEnabled(phase)) Phases.Write(phase, scratchBytes);
     }
 
-    public static bool BelowPrintResolution(int width, int height, double boxWidthMm, double boxHeightMm, bool fullSize, int thumbnail = 480)
+    public static bool BelowPrintResolution(int width, int height, double boxWidthMm, double boxHeightMm, bool fullSize, int thumbnail = 480, Appearance? crop = null)
     {
         if (width <= 0 || height <= 0 || boxWidthMm <= 0 || boxHeightMm <= 0) return true;
-        // The renderer uses object-fit:contain. Only one side fills the box.
-        var mmPerOriginalPixel = Math.Min(boxWidthMm / width, boxHeightMm / height);
+        var mmPerOriginalPixel = (crop?.Fit == "cover"
+            ? Math.Max(boxWidthMm / width, boxHeightMm / height)
+            : Math.Min(boxWidthMm / width, boxHeightMm / height)) * (crop?.Zoom ?? 1);
         var fraction = fullSize ? 1 : Math.Min(1, (double)thumbnail / Math.Max(width, height));
         return 25.4 * fraction / mmPerOriginalPixel < 300 - 1e-7;
     }
@@ -212,6 +213,8 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                 var y = (h - page.Height * scale) / 2 + element.Y * scale;
                 var style = element.Style;
                 var extraStyle = style == null ? "" : Invariant($"opacity:{style.Opacity};border-radius:{style.Radius * scale}mm;line-height:{style.LineHeight};letter-spacing:{style.Spacing * scale}mm;box-shadow:{(style.Shadow ? "0 1mm 3mm #0003" : "none")};");
+                if (element.Panorama)
+                    extraStyle += element.X == 0 ? "clip-path:inset(0 50% 0 0);" : "clip-path:inset(0 0 0 50%);";
                 html.Append(Invariant($"<div dir='{style?.Direction ?? "auto"}' style='left:{x}mm;top:{y}mm;width:{element.Width * scale}mm;height:{element.Height * scale}mm;transform:rotate({element.Rotation}deg) scale({(style?.FlipX == true ? -1 : 1)},{(style?.FlipY == true ? -1 : 1)});color:{element.Color ?? "#111111"};font:{(element.Italic ? "italic " : "")}{(element.Bold ? "bold " : "")}{element.FontSize * scale}mm {element.Font ?? "sans-serif"};text-align:{element.Alignment};{extraStyle}'>"));
                 if (element.Link != null) html.Append("<a style='color:inherit;text-decoration:none;display:block;height:100%' href=\"").Append(WebUtility.HtmlEncode(element.Link)).Append("\">");
                 if (element.Kind is "photo" or "video")
@@ -222,7 +225,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                         var high = options.HighQuality && asset.Kind == "photo" && (!heic || File.Exists(files.FilePath(asset.Id, "print")));
                         Require(!options.HighQuality || asset.Kind != "photo" || high, "media.unavailable", 409);
                         var mime = high && !heic ? asset.Mime : "image/jpeg";
-                        if (BelowPrintResolution(asset.Width, asset.Height, element.Width * scale, element.Height * scale, high, limits.Thumbnail))
+                        if (BelowPrintResolution(asset.Width, asset.Height, element.Width * scale, element.Height * scale, high, limits.Thumbnail, style))
                             warn = true;
                         var url = asset.Id.ToString("N");
                         images[url] = (files.FilePath(high ? asset.Id : asset.PreviewKey ?? asset.Id, high ? heic ? "print" : "original" : "thumb"), mime);

@@ -66,7 +66,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             {
                 Audio = Keep(page.Audio),
                 Elements = page.Elements.Select(e => e.Media.HasValue && !ready.Contains(e.Media.Value)
-                    ? e with { Media = null, Kind = "placeholder", SourceField = null, Text = null, Link = null, Icon = null, PrintFallback = null } : FilterAttachments(e)).ToArray()
+                    ? e with { Media = null, Panorama = false, Kind = "placeholder", SourceField = null, Text = null, Link = null, Icon = null, PrintFallback = null } : FilterAttachments(e)).ToArray()
             }).ToArray()
         }).ToArray();
     }

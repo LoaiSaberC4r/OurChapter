@@ -28,7 +28,8 @@ public sealed record Element(Guid Id, string Kind, double X, double Y, double Wi
     string? SourceField = null, Guid? Qr = null, bool Print = true, bool Bold = false, bool Italic = false,
     bool ContinueAcrossPages = false, string? PrintFallback = null, double Volume = 1,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Appearance? Style = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Attachment[]? Attachments = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Attachment[]? Attachments = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Panorama = false)
 {
     // Schema 1 stores the artwork itself (a named primitive or literal glyphs)
     // in Icon. Never interpret this field as markup, a URL or a live catalog ID.
@@ -75,10 +76,16 @@ public sealed record Canvas(Guid Id, int Width, int Height, Element[] Elements, 
         Rule.Require(((Schema == 1 && Details == null) || (Schema == 2 && Details is { Volume: >= 0 and <= 1, CoverSide: null or "front" or "back" })) && Id != Guid.Empty && Width is > 0 and <= 10000 && Height is > 0 and <= 10000 && Elements is { Length: <= 500 });
         CheckColor(Background);
         Rule.Require(Transition is null or "fade" or "turn" or "flip" or "slide" && (Chapter?.Length ?? 0) <= 200);
+        Rule.Require(Elements!.Count(e => e?.Panorama == true) <= 1);
         foreach (var item in Elements!)
         {
             Rule.Found(item).Validate();
             Rule.Require(Schema == 2 || item.Style == null && item.Attachments == null);
+            if (item.Panorama)
+                Rule.Require(Details?.Spread != null && item.Kind == "photo" && item.Style is
+                    { Locked: true, Hidden: false, Fit: "cover", Radius: 0, Group: null } &&
+                    item.Width == 2 * Width && item.Height == Height && item.Y == 0 && item.Rotation == 0 &&
+                    (item.X == 0 || item.X == -Width) && item.SourceField == null && item.Animation == null);
             if (Schema == 2 && item.Kind == "note")
                 Rule.Require(!string.IsNullOrWhiteSpace(item.Text) || item.Attachments?.Length > 0);
         }
@@ -165,7 +172,19 @@ public sealed record Design(string Title, Canvas[] Pages, Guid? Cover = null, st
                         Rule.Require(pair != Guid.Empty && spreads.Add(pair) && i + 1 < Pages.Length &&
                             Pages[i + 1].Details?.Spread == pair && page.Width == Pages[i + 1].Width &&
                             page.Height == Pages[i + 1].Height && detail.ChapterId == Pages[i + 1].Details?.ChapterId);
-                    else Rule.Require(i < 2 || Pages[i - 2].Details?.Spread != pair);
+                    else
+                    {
+                        Rule.Require(i < 2 || Pages[i - 2].Details?.Spread != pair);
+                        // Each half must render independently, even for a one-page PDF. The
+                        // spread carries a single crop projected onto two physical canvases.
+                        var first = Pages[i - 1].Elements.SingleOrDefault(e => e.Panorama);
+                        var second = page.Elements.SingleOrDefault(e => e.Panorama);
+                        Rule.Require(first == null && second == null ||
+                            first != null && second != null && first.Media == second.Media &&
+                            first.Style == second.Style && first.Print == second.Print &&
+                            first.X == (Binding.Direction == "rtl" ? -page.Width : 0) &&
+                            second.X == (Binding.Direction == "rtl" ? 0 : -page.Width));
+                    }
                 }
                 Rule.Require(page.Elements.All(e => identities.Add(e.Id)), "canvas.duplicate");
                 foreach (var group in page.Elements.Select(e => e.Style?.Group).OfType<Guid>().Distinct())

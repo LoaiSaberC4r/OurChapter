@@ -51,3 +51,15 @@ with pymupdf.open(stream=(root / "print.sample").read_bytes(), filetype="pdf") a
     code = zxingcpp.read_barcode(Image.frombytes("RGB", (raster.width, raster.height), raster.samples))
     assert code and code.text == "https://example.test/qr/" + expected
     print("A5 landscape, images, embedded fonts, link and dynamic QR passed", elapsed, "ms for queue drain")
+
+# An RTL document starts with the physical right (blue) side. Exporting
+# only the second page must preserve its left crop and the full scale.
+for name, channels in (("pair", [2, 0]), ("half", [0])):
+    with pymupdf.open(stream=(root / (name + ".sample")).read_bytes(), filetype="pdf") as document:
+        assert len(document) == len(channels)
+        for page, channel in zip(document, channels):
+            pixels = page.get_pixmap(dpi=96, colorspace=pymupdf.csRGB)
+            for fraction in (.06, .5, .94):
+                rgb = pixels.pixel(round(pixels.width * fraction), pixels.height // 2)
+                assert rgb[channel] > 230 and rgb[2 - channel] < 24
+        print(name, "physical panorama crop and scale passed")
