@@ -159,13 +159,21 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
                 if (!presence.Rooms.TryAdd(key, room)) throw new HubException("conflict");
                 db.Notices.Add(new Notice { UserId = guest.Value, SpaceId = member.Space, Resource = member.Book,
                     Kind = "book", Source = room.Id, At = now });
-                await db.SaveChangesAsync(ct);
+                try { await db.SaveChangesAsync(ct); }
+                catch
+                {
+                    presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
+                    throw;
+                }
             }
             else
             {
                 if (room == null || room.Id != session) throw new HubException("conflict");
                 var next = room.Apply(member.User, action, page, sequence, now);
-                if (next == null) presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
+                if (next == null)
+                {
+                    if (!presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room))) throw new HubException("conflict");
+                }
                 else if (!presence.Rooms.TryUpdate(key, next, room)) throw new HubException("conflict");
                 room = next;
             }

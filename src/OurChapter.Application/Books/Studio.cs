@@ -48,6 +48,14 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
                 a.State == "ready" && a.Deleted == null && ids.Contains(a.Id)).Select(a => a.Id).ToListAsync(ct));
         }
         if (!any) return designs;
+        Element FilterAttachments(Element item)
+        {
+            if (item.Attachments == null) return item;
+            var visible = item.Attachments.Where(a => ready.Contains(a.Id)).ToArray();
+            return visible.Length == 0 && string.IsNullOrWhiteSpace(item.Text)
+                ? item with { Kind = "placeholder", Attachments = null, PrintFallback = null, Link = null }
+                : item with { Attachments = visible };
+        }
         Guid? Keep(Guid? id) => id.HasValue && ready.Contains(id.Value) ? id : null;
         return designs.Select(design => design with
         {
@@ -57,7 +65,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             {
                 Audio = Keep(page.Audio),
                 Elements = page.Elements.Select(e => e.Media.HasValue && !ready.Contains(e.Media.Value)
-                    ? e with { Media = null, Kind = "placeholder", SourceField = null, Text = null, Link = null, Icon = null, PrintFallback = null } : e.Attachments == null ? e : e with { Attachments = e.Attachments.Where(a => ready.Contains(a.Id)).ToArray() }).ToArray()
+                    ? e with { Media = null, Kind = "placeholder", SourceField = null, Text = null, Link = null, Icon = null, PrintFallback = null } : FilterAttachments(e)).ToArray()
             }).ToArray()
         }).ToArray();
     }

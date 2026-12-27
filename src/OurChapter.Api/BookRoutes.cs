@@ -26,7 +26,7 @@ public static class BookRoutes
         books.MapPost("/{id:guid}/layout", (Guid id, ApplyLayout r, Layouts h, CancellationToken ct) => h.Apply(id, r, ct));
         books.MapPut("/{id:guid}/canvas", (Guid id, BookEdit r, Studio h, CancellationToken ct) => h.Save(id, r, ct));
         books.MapPut("/{id:guid}/pages", (Guid id, PageEdit r, Studio h, CancellationToken ct) => h.Page(id, r, ct));
-        books.MapGet("/{id:guid}/pages/{page:guid}", (Guid id, Guid page, BookPages h, CancellationToken ct) => h.Get(id, page, ct));
+        books.MapGet("/{id:guid}/pages/{page:guid}", (Guid id, Guid page, int? revision, BookPages h, CancellationToken ct) => h.Get(id, page, revision ?? 0, ct));
         books.MapGet("/{id:guid}/manifest", (Guid id, int? revision, BookPages h, CancellationToken ct) => h.Index(id, revision ?? 0, ct));
         books.MapPut("/{id:guid}/bookmark", (Guid id, Anchor r, BookPages h, CancellationToken ct) => h.Mark(id, r, ct));
         books.MapGet("/{id:guid}/chapters", async (Guid id, Studio h, CancellationToken ct) =>

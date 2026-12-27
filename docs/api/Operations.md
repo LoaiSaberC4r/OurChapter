@@ -78,7 +78,7 @@ The 222 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/books/{id}/layout | Active membership or pending founder | ApplyLayout (id) | 200 Receipt |
 | GET | /api/v1/books/{id}/manifest | Active membership or pending founder | — (id, revision) | 200 Manifest |
 | PUT | /api/v1/books/{id}/pages | Active membership or pending founder | PageEdit (id) | 200 Receipt |
-| GET | /api/v1/books/{id}/pages/{page} | Active membership or pending founder | — (id, page) | 200 Canvas |
+| GET | /api/v1/books/{id}/pages/{page} | Active membership or pending founder | — (id, page, revision) | 200 Canvas |
 | GET | /api/v1/books/{id}/pages/{page}/source | Active membership or pending founder | — (id, page) | 200 RefreshPreview |
 | POST | /api/v1/books/{id}/pages/{page}/source | Active membership or pending founder | RefreshSource (id, page) | 200 Receipt |
 | POST | /api/v1/books/{id}/preview | Active membership or pending founder | PreviewRequest (id) | 200 Receipt |

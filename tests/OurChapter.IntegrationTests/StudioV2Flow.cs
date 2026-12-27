@@ -36,6 +36,11 @@ public sealed partial class Flows
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(root + "pages", edit with { Position = 1 }, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(root + "pages", edit with { Operation = Guid.NewGuid() }, Ct)).StatusCode);
         Assert.Equal(design.Snapshot(), (await client.GetFromJsonAsync<Design>(root + "revisions/1", Ct))!.Snapshot());
+        var oldPage = root + $"pages/{page.Id}?revision=1";
+        Assert.Null((await client.GetFromJsonAsync<Canvas>(oldPage, Ct))!.Background);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(oldPage, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(root + "manifest?revision=99", Ct)).StatusCode);
+        Assert.Equal("rtl", (await client.GetFromJsonAsync<Manifest>(root + "manifest?revision=1", Ct))!.Binding!.Direction);
         var code = await Create(client, "qr", new ReferenceRequest(book.Id, "book"));
         var change = new Retarget(1, new(photo, "media"));
         var url = Api + "qr/" + code.Id;
