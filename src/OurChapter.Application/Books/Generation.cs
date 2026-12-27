@@ -191,8 +191,13 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
     public Task<List<Guid>> Pending(CancellationToken ct)
     {
         var now = clock.GetUtcNow();
-        return operations.Mine.Where(o => o.Kind == "generation" && o.Expires > now && o.Result == null)
-            .OrderByDescending(o => o.Created).Take(20).Select(o => o.Id).ToListAsync(ct);
+        return (from o in operations.Mine
+                join j in db.Jobs.AsNoTracking() on o.Id equals j.Target
+                where o.Kind == "generation" && o.Expires > now && o.Result == null
+                      && j.Kind == "generation" && j.SpaceId == actor.Space && j.UserId == actor.User
+                      && !j.Cancelled && !j.CancelRequested && !j.Failed
+                orderby o.Created descending
+                select o.Id).Take(20).ToListAsync(ct);
     }
 
     public async Task<Warning[]> Quality(Design design, CancellationToken ct)

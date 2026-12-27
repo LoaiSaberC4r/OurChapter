@@ -61,7 +61,7 @@ services.AddRateLimiter(o =>
     o.OnRejected = async (context, token) =>
     {
         var ctx = context.HttpContext;
-        var retrySeconds = 60;
+        var retrySeconds = 10;
         if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
             retrySeconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
         ctx.Response.Headers.RetryAfter = retrySeconds.ToString(CultureInfo.InvariantCulture);
@@ -82,6 +82,7 @@ services.AddRateLimiter(o =>
             _ when path.StartsWith("/api/v1/auth/reset", StringComparison.Ordinal) => ("recovery", 12),
             _ when path.StartsWith("/api/v1/auth", StringComparison.Ordinal) => ("auth", 30),
             _ when path.StartsWith("/api/v1/media/uploads", StringComparison.Ordinal) => ("uploads", 600),
+            _ when path.StartsWith("/api/v1/live", StringComparison.Ordinal) => ("live", 300),
             _ when path.StartsWith("/api/v1/search", StringComparison.Ordinal) => ("search", 120),
             _ when path.Contains("generation", StringComparison.Ordinal) => ("generation", 40),
             _ when path.StartsWith("/api/v1/imports", StringComparison.Ordinal) => ("imports", 60),
@@ -90,12 +91,13 @@ services.AddRateLimiter(o =>
         };
         var partition = actor.User == Guid.Empty ? ctx.Connection.RemoteIpAddress?.ToString() :
             group is "imports" or "generation" or "exports" ? (actor.Tenant ?? actor.User).ToString() :
-            group == "uploads" ? actor.Session.ToString() : actor.User.ToString();
+            group is "uploads" or "live" ? actor.Session.ToString() : actor.User.ToString();
         ctx.Items["rate.group"] = group;
         ctx.Items["rate.partition"] = ProblemMiddleware.Pseudonym(partition);
-        return RateLimitPartition.GetFixedWindowLimiter($"{group}:{partition}", _ => new FixedWindowRateLimiterOptions
+        return RateLimitPartition.GetSlidingWindowLimiter($"{group}:{partition}", _ => new SlidingWindowRateLimiterOptions
         {
             Window = TimeSpan.FromMinutes(1),
+            SegmentsPerWindow = 6,
             PermitLimit = permits,
             QueueLimit = 0
         });

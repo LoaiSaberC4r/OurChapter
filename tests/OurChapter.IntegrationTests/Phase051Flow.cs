@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OurChapter.Api;
 using OurChapter.Application;
 using OurChapter.Application.Books;
+using OurChapter.Application.Governance;
 using OurChapter.Application.Journey;
 using OurChapter.Application.Library;
 using OurChapter.Application.Publishing;
@@ -300,7 +301,7 @@ public sealed partial class Flows
         foreach (var count in new[] { 100, 500 })
         {
             var pages = Enumerable.Range(1, count).Select(i => new Canvas(Guid.NewGuid(), 800, 1132,
-                [new(Guid.NewGuid(), "text", 20, 30, 500, 100, 0, Text: $"Page-{count}-{i}")], Schema: 2, Details: new())).ToArray();
+                [new(Guid.NewGuid(), "text", 20, 30, 500, 100, 0, Text: $"Page-{count}-{i:D4}")], Schema: 2, Details: new())).ToArray();
             var design = new Design($"Bounded-{count}", pages, Binding: new("ltr", []));
             var receipt = await Create(client, "books", new NewBook(Guid.NewGuid(), design));
             var root = Api + $"books/{receipt.Id}/";
@@ -341,7 +342,7 @@ public sealed partial class Flows
             // Verify SearchLines updated for the edited page without losing search for unchanged pages.
             var hitEdited = (await client.GetFromJsonAsync<SearchHit[]>(Api + $"search?q=Edited-{count}-10", Ct))!;
             Assert.Contains(hitEdited, h => h.Id == page.Id);
-            var hitFirst = (await client.GetFromJsonAsync<SearchHit[]>(Api + $"search?q=Page-{count}-1", Ct))!;
+            var hitFirst = (await client.GetFromJsonAsync<SearchHit[]>(Api + $"search?q=Page-{count}-0001", Ct))!;
             Assert.Contains(hitFirst, h => h.Id == pages[0].Id);
 
             summaryLines.Add(FormattableString.Invariant(
@@ -610,5 +611,98 @@ public sealed partial class Flows
         Assert.Equal(2, afterRemove.Books);
         Assert.Equal(4, afterRemove.Revisions);
         Assert.Equal(0, afterRemove.CurrentDraftBooks);
+    }
+
+    [Fact]
+    public async Task PopulatedV2BookBackupAndRestorePreservesDeltasRevokedMediaAndPrint()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("OC_BACKUP_CHECK") == "1", "Requires private SQL exchange mount");
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("OC_BROWSER") == null, "Requires browser");
+        await using var isolated = new SqlFixture();
+        await isolated.InitializeAsync();
+        await using var flow = new Flows(isolated);
+        await flow.VerifyPopulatedV2Backup();
+    }
+
+    private async Task VerifyPopulatedV2Backup()
+    {
+        using var c = FreshClient();
+        var (space, photoKeep, _) = await WithMemory(c);
+        var png2 = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAIAAAABACAIAAABdtOgoAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAq0lEQVR4nO3RAQnAMBDAwC+rf8cdk3GU5RQEss7c7Zl3brZ1wN81AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBoz1ASjHAvxtVz5tAAAAAElFTkSuQmCC");
+        var photoRevoke = await UploadBytes(c, png2, "image/png");
+        await ProcessJobs();
+
+        // Populate V1 legacy book + V2 page-backed book with delta edits, finalized edition, and historical PDF print.
+        var v1 = await Create(c, "books", new NewBook(Guid.NewGuid(),
+            new Design("Legacy V1", [new Canvas(Guid.NewGuid(), 800, 1000, [new(Guid.NewGuid(), "photo", 40, 40, 400, 400, 0, Media: photoKeep)])])));
+        var p1 = new Canvas(Guid.NewGuid(), 800, 1132, [
+            new(Guid.NewGuid(), "photo", 40, 40, 320, 320, 0, Media: photoKeep),
+            new(Guid.NewGuid(), "photo", 400, 40, 320, 320, 1, Media: photoRevoke)
+        ], Schema: 2, Details: new());
+        var p2 = new Canvas(Guid.NewGuid(), 800, 1132, [
+            new(Guid.NewGuid(), "text", 40, 40, 600, 100, 0, Text: "Initial V2 text")
+        ], Schema: 2, Details: new());
+        var v2 = await Create(c, "books", new NewBook(Guid.NewGuid(), new Design("Populated V2", [p1, p2], Cover: photoKeep, Binding: new("ltr", []))));
+
+        // Single-page delta edits on V2 page-backed book (creates delta revisions in books.Revisions + BookPages updates).
+        for (var v = 1; v <= 3; v++)
+        {
+            (await c.PutAsJsonAsync(Api + $"books/{v2.Id}/pages",
+                new PageEdit(Guid.NewGuid(), v, p2 with { Elements = [p2.Elements[0] with { Text = $"Delta edit {v}" }] }, 1), Ct)).EnsureSuccessStatusCode();
+        }
+        (await c.PostAsJsonAsync(Api + $"books/{v2.Id}/finalize", new Transition(Guid.NewGuid(), 4), Ct)).EnsureSuccessStatusCode();
+
+        // Print the finalized historical edition (rev 5) BEFORE revoking photoRevoke.
+        var printBefore = await Create(c, "exports", new OutputRequest(Guid.NewGuid(), "pdf", v2.Id, new PrintSettings("A4", false, false), 5));
+        await ProcessJobs();
+        var pdfBytes = await c.GetByteArrayAsync(Api + $"exports/{printBefore.Id}/download", Ct);
+        Assert.NotEmpty(pdfBytes);
+
+        // Revoke/delete photoRevoke and process cleanup.
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+        var revokeAsset = await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).SingleAsync(a => a.Id == photoRevoke, Ct);
+        await Create(c, "deleted", new RemovalInput("media", photoRevoke, revokeAsset.Version));
+        await ProcessJobs();
+
+        // Confirm V2 book now filters revoked media to placeholder while keeping V1 & V2 delta history intact.
+        var afterRevoke = (await c.GetFromJsonAsync<BookView>(Api + $"books/{v2.Id}", Ct))!;
+        Assert.Equal("placeholder", afterRevoke.Design.Pages[0].Elements[1].Kind);
+        Assert.Null(afterRevoke.Design.Pages[0].Elements[1].Media);
+        Assert.Equal("Delta edit 3", afterRevoke.Design.Pages[1].Elements[0].Text);
+
+        // Grant backup.manage + storage.manage and execute encrypted full + PITR isolated restore verification.
+        var user = await db.Members.Where(m => m.SpaceId == space).Select(m => m.UserId).SingleAsync(Ct);
+        db.UserClaims.Add(new IdentityUserClaim<Guid> { UserId = user, ClaimType = "permission", ClaimValue = "backup.manage" });
+        db.UserClaims.Add(new IdentityUserClaim<Guid> { UserId = user, ClaimType = "permission", ClaimValue = "storage.manage" });
+        await db.SaveChangesAsync(Ct);
+        await db.Database.ExecuteSqlRawAsync("ALTER DATABASE [OurChapterTests] SET RECOVERY FULL", Ct);
+        await db.Database.ExecuteSqlRawAsync("BACKUP DATABASE [OurChapterTests] TO DISK='/oc-exchange/v2-baseline.bak' WITH CHECKSUM", Ct);
+
+        var backup = await Create(c, "admin/backups?operation=" + Guid.NewGuid(), new { });
+        await ProcessJobs();
+        var status = (await c.GetFromJsonAsync<BackupStatus>(Api + $"admin/backups/{backup.Id}", Ct))!;
+        Assert.Equal("completed", status.State);
+
+        await Create(c, $"admin/backups/{backup.Id}/verify", new { });
+        await ProcessJobs();
+        status = (await c.GetFromJsonAsync<BackupStatus>(Api + $"admin/backups/{backup.Id}", Ct))!;
+        Assert.True(status.Verification == "completed", status.VerificationFailure ?? status.Verification);
+
+        var point = await db.Database.SqlQueryRaw<DateTimeOffset>("SELECT SYSDATETIMEOFFSET() AS Value").SingleAsync(Ct);
+        await Create(c, $"admin/backups/{backup.Id}/verify?until={Uri.EscapeDataString(point.ToString("O"))}", new { });
+        await ProcessJobs();
+        status = (await c.GetFromJsonAsync<BackupStatus>(Api + $"admin/backups/{backup.Id}", Ct))!;
+        Assert.True(status.Verification == "completed", status.VerificationFailure ?? status.Verification);
+
+        // Historical revision reconstruction and print STILL succeed after backup & restore verification with revoked photo filtered safely!
+        var histDelta = (await c.GetFromJsonAsync<Design>(Api + $"books/{v2.Id}/revisions/3", Ct))!;
+        Assert.Equal("Delta edit 2", histDelta.Pages[1].Elements[0].Text);
+        Assert.Equal("placeholder", histDelta.Pages[0].Elements[1].Kind);
+        var printHist = await Create(c, "exports", new OutputRequest(Guid.NewGuid(), "pdf", v2.Id, new PrintSettings("A4", false, false), 3));
+        await ProcessJobs();
+        Assert.NotEmpty(await c.GetByteArrayAsync(Api + $"exports/{printHist.Id}/download", Ct));
+        var legacyAfter = (await c.GetFromJsonAsync<BookView>(Api + $"books/{v1.Id}", Ct))!;
+        Assert.Equal("Legacy V1", legacyAfter.Design.Title);
     }
 }
