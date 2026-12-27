@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -55,6 +58,21 @@ services.AddAuthorization();
 services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = 429;
+    o.OnRejected = async (context, token) =>
+    {
+        var ctx = context.HttpContext;
+        var retrySeconds = 60;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            retrySeconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
+        ctx.Response.Headers.RetryAfter = retrySeconds.ToString(CultureInfo.InvariantCulture);
+        var group = ctx.Items.TryGetValue("rate.group", out var g) ? g as string ?? "regular" : "regular";
+        var partHash = ctx.Items.TryGetValue("rate.partition", out var p) ? p as string ?? "anon" : "anon";
+        var logger = ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OurChapter.RateLimit");
+        logger.LogWarning("RateRejected {Method} {Route} group={Group} partition={Partition} retryAfter={RetryAfter} {Correlation}",
+            ctx.Request.Method, ProblemMiddleware.RouteTemplate(ctx), group, partHash, retrySeconds, ctx.TraceIdentifier);
+        if (!ctx.Response.HasStarted)
+            await ProblemMiddleware.Write(ctx, StatusCodes.Status429TooManyRequests, "http.429");
+    };
     o.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
     {
         var path = ctx.Request.Path.Value?.ToLowerInvariant() ?? "";
@@ -73,6 +91,8 @@ services.AddRateLimiter(o =>
         var partition = actor.User == Guid.Empty ? ctx.Connection.RemoteIpAddress?.ToString() :
             group is "imports" or "generation" or "exports" ? (actor.Tenant ?? actor.User).ToString() :
             group == "uploads" ? actor.Session.ToString() : actor.User.ToString();
+        ctx.Items["rate.group"] = group;
+        ctx.Items["rate.partition"] = ProblemMiddleware.Pseudonym(partition);
         return RateLimitPartition.GetFixedWindowLimiter($"{group}:{partition}", _ => new FixedWindowRateLimiterOptions
         {
             Window = TimeSpan.FromMinutes(1),

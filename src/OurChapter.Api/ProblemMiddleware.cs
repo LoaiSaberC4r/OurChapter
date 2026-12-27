@@ -1,14 +1,36 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using OurChapter.Application;
 using OurChapter.Domain;
 namespace OurChapter.Api;
 
 public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddleware> log)
 {
+    internal static string Pseudonym(Guid? value)
+    {
+        if (!value.HasValue || value.Value == Guid.Empty) return "anon";
+        var hash = SHA256.HashData(value.Value.ToByteArray());
+        return Convert.ToHexString(hash.AsSpan(0, 4)).ToLowerInvariant();
+    }
+
+    internal static string Pseudonym(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "anon";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+        return Convert.ToHexString(hash.AsSpan(0, 4)).ToLowerInvariant();
+    }
+
+    internal static string RouteTemplate(HttpContext ctx) =>
+        (ctx.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText
+        ?? (ctx.Request.Path.StartsWithSegments("/api/v1/live") ? "/api/v1/live" : ctx.GetEndpoint()?.DisplayName ?? "unmatched");
+
     public async Task InvokeAsync(HttpContext ctx)
     {
+        var started = Stopwatch.GetTimestamp();
         ctx.TraceIdentifier = Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
         ctx.Response.Headers["X-Correlation-ID"] = ctx.TraceIdentifier;
         ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -16,6 +38,8 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
         try { await next(ctx); }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
         {
+            log.LogInformation("ClientDisconnect {Method} {Route} {Correlation} ms={DurationMs:F1}",
+                ctx.Request.Method, RouteTemplate(ctx), ctx.TraceIdentifier, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             ctx.Abort();
             return;
         }
@@ -26,8 +50,9 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
             ex.GetBaseException() is SqlException sql &&
             sql is { Number: 0, State: 0, Class: 11 } or { Number: 3980, State: 1, Class: 16 })
         {
-            log.LogInformation("Interrupted SQL read {ExceptionType} {Correlation} started={Started} sql={SqlNumber}",
-                ex.GetType().Name, ctx.TraceIdentifier, ctx.Response.HasStarted, sql.Number);
+            log.LogInformation("Interrupted SQL read {ExceptionType} {Method} {Route} {Correlation} started={Started} sql={SqlNumber} ms={DurationMs:F1}",
+                ex.GetType().Name, ctx.Request.Method, RouteTemplate(ctx), ctx.TraceIdentifier, ctx.Response.HasStarted, sql.Number,
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             ctx.Abort();
             return;
         }
@@ -57,13 +82,19 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
             }
             await Write(ctx, status, code, ex as FluentValidation.ValidationException);
         }
-        log.LogInformation("{Method} {Endpoint} {Status} {Correlation}", ctx.Request.Method, ctx.GetEndpoint()?.DisplayName, ctx.Response.StatusCode, ctx.TraceIdentifier);
+        var actor = ctx.RequestServices.GetService<Actor>();
+        log.LogInformation("{Method} {Route} {Status} {Correlation} actor={Actor} tenant={Tenant} ms={DurationMs:F1}",
+            ctx.Request.Method, RouteTemplate(ctx), ctx.Response.StatusCode, ctx.TraceIdentifier,
+            Pseudonym(actor?.User), Pseudonym(actor?.Tenant), Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
     private void Failure(HttpContext ctx, Exception error)
     {
         var cause = error.GetBaseException();
-        log.LogError("Failure {ExceptionType} {Correlation} cause={Cause} source={Source} aborted={Aborted} started={Started} sql={SqlNumber}",
-            error.GetType().Name, ctx.TraceIdentifier, cause.GetType().Name, cause.TargetSite?.DeclaringType?.Name,
+        var actor = ctx.RequestServices.GetService<Actor>();
+        log.LogError("Failure {ExceptionType} {Method} {Route} {Correlation} actor={Actor} tenant={Tenant} cause={Cause} source={Source} aborted={Aborted} started={Started} sql={SqlNumber}",
+            error.GetType().Name, ctx.Request.Method, RouteTemplate(ctx), ctx.TraceIdentifier,
+            Pseudonym(actor?.User), Pseudonym(actor?.Tenant),
+            cause.GetType().Name, cause.TargetSite?.DeclaringType?.Name,
             ctx.RequestAborted.IsCancellationRequested, ctx.Response.HasStarted, (cause as SqlException)?.Number);
     }
 
