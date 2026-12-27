@@ -1,5 +1,9 @@
 # OurChapter implementation progress
 
+## OC-MASTER-008 · Phase 05 draft
+
+The [backend rehearsal and measurements](OC-MASTER-008.md) cover V2 scenes, generation, shelf and reading projections, private QR and print flows, plus the two migrations. This work remains open for page-level storage, recovery, collaboration, rendering and host verification.
+
 ## OC-MASTER-007 · Phase 04.1
 
 The coordinated client uses [seven new operations](../api/Phase04-closure.md) for 216 total. No schema migration. Existing push records require a successful owner reconciliation before delivery. Logout also retires the account's transient filter references. Workspace checks still revalidate every four seconds. The embedded worker gives short notification work a separate scope while the heavy lane is occupied.
