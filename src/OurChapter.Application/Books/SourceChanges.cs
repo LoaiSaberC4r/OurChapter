@@ -43,6 +43,8 @@ public sealed class SourceChanges(Studio studio, IStore db, Actor actor) : ISlic
     public async Task<Receipt> Restore(Guid id, int number, Transition request, CancellationToken ct)
     {
         var design = await studio.Revision(id, number, ct);
+        if (design.Binding == null && (await studio.Get(id, ct)).Design.Binding != null)
+            design = design.UpgradeLegacy();
         return await studio.Save(id, new(request.Operation, request.Version, design, request.LayoutPreview), null,
             Library.Operations.Fingerprint(new { number, request }), ct);
     }

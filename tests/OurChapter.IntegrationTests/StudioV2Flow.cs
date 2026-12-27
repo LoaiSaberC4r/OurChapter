@@ -1,4 +1,8 @@
 using System.Net;
+using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using OurChapter.Infrastructure.Persistence;
 using System.Net.Http.Json;
 using OurChapter.Application.Books;
 using OurChapter.Application.Publishing;
@@ -8,6 +12,48 @@ namespace OurChapter.IntegrationTests;
 
 public sealed partial class Flows
 {
+    [Theory]
+    [InlineData(100)]
+    [InlineData(500)]
+    public async Task StudioDraftWorkload(int count)
+    {
+        using var client = FreshClient();
+        await WithMemory(client);
+        var pages = Enumerable.Range(1, count).Select(i => new Canvas(Guid.NewGuid(), 800, 1132,
+            [new(Guid.NewGuid(), "text", 20, 30, 500, 100, 0, Text: $"Page {i}")], Schema: 2, Details: new())).ToArray();
+        var design = new Design("Draft", pages, Binding: new("ltr", []));
+        var receipt = await Create(client, "books", new NewBook(Guid.NewGuid(), design));
+        var root = Api + $"books/{receipt.Id}/";
+        var page = pages[^1];
+        var samples = new List<double>();
+        var commands = app.Commands;
+        for (var n = 1; n <= 10; n++)
+        {
+            var edit = new PageEdit(Guid.NewGuid(), n, page with { Elements = [page.Elements[0] with { X = 20 + n }] }, count - 1);
+            var started = Stopwatch.GetTimestamp();
+            (await client.PutAsJsonAsync(root + "pages", edit, Ct)).EnsureSuccessStatusCode();
+            samples.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+        var queries = app.Commands - commands;
+        var index = (await client.GetFromJsonAsync<Manifest>(root + "manifest", Ct))!;
+        Assert.Equal(11, index.Version);
+        Assert.Equal(count, index.Pages.Length);
+        Assert.Equal(30, (await client.GetFromJsonAsync<Canvas>(root + "pages/" + page.Id, Ct))!.Elements[0].X);
+        Assert.Equal(20, (await client.GetFromJsonAsync<Canvas>(root + "pages/" + page.Id + "?revision=1", Ct))!.Elements[0].X);
+        if (Environment.GetEnvironmentVariable("OC_STUDIO_REPORT") is string folder)
+        {
+            using var scope = app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+            var bytes = await db.Database.SqlQuery<long>($"""
+                SELECT SUM(DATALENGTH([Snapshot])) AS [Value] FROM [books].[Revisions]
+                WHERE BookId = {receipt.Id} AND [Number] > 1
+                """).SingleAsync(Ct);
+            samples.Sort();
+            await File.WriteAllTextAsync(Path.Combine(folder, $"studio-{count}.txt"),
+                FormattableString.Invariant($"edits 10 p50-ms {samples[4]:F1} p95-ms {samples[9]:F1} commands {queries} revision-json-bytes {bytes}"), Ct);
+        }
+    }
+
     [Fact]
     public async Task StudioShelfSaveBookmarkAndQrAreScoped()
     {

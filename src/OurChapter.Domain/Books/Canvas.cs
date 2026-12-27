@@ -90,6 +90,43 @@ public sealed record Design(string Title, Canvas[] Pages, Guid? Cover = null, st
     string? Description = null, string? Dedication = null, string Size = "A4", bool Landscape = false, string? Language = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Binding? Binding = null)
 {
+    // Called only for explicitly restoring a historical V1 checkpoint into a V2 draft.
+    // Keep page anchors intact and disambiguate element IDs formerly local to a page.
+    public Design UpgradeLegacy()
+    {
+        if (Binding != null) return this;
+        var used = Pages.Select(p => p.Id).ToHashSet();
+        var chapters = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        Guid Identity(Guid id)
+        {
+            while (!used.Add(id)) id = Guid.NewGuid();
+            return id;
+        }
+        var pages = Pages.Select(page =>
+        {
+            Guid? chapter = null;
+            if (!string.IsNullOrWhiteSpace(page.Chapter))
+            {
+                chapters.TryAdd(page.Chapter, page.Id);
+                chapter = chapters[page.Chapter];
+            }
+            return page with
+            {
+                Schema = 2, Details = new(chapter),
+                Elements = page.Elements.Select(e => e with
+                {
+                    Id = Identity(e.Id),
+                    Kind = e.Kind == "note" && string.IsNullOrWhiteSpace(e.Text) ? "placeholder" : e.Kind
+                }).ToArray()
+            };
+        }).ToArray();
+        return this with
+        {
+            Pages = pages, Landscape = Size != "square" && Landscape,
+            Binding = new(Language == "ar" ? "rtl" : "ltr", chapters.Select(c => new Chapter(c.Value, c.Key)).ToArray())
+        };
+    }
+
     public static Design Parse(string json) => JsonSerializer.Deserialize<Design>(json)!;
     public IEnumerable<Guid> MediaIds() => Pages.SelectMany(p => p.Elements.SelectMany(e => (e.Attachments ?? []).Select(a => (Guid?)a.Id).Append(e.Media)).Append(p.Audio)).Append(Cover).Append(Soundtrack)
         .Where(x => x.HasValue).Select(x => x!.Value).Distinct();

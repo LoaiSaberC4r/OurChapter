@@ -20,6 +20,24 @@ public class StudioV2Tests
     }
 
     [Fact]
+    public void ExplicitRestoreUpgradesLegacyIdsWithoutChangingPageAnchors()
+    {
+        var label = new Element(Guid.NewGuid(), "text", 0, 0, 80, 80, 1, Text: "بداية");
+        var a = new Canvas(Guid.NewGuid(), 800, 1000, [label], "One");
+        var b = a with { Id = Guid.NewGuid() };
+        var old = new Design("Legacy", [a, b], Language: "ar");
+        var before = old.Snapshot();
+        var next = old.UpgradeLegacy();
+        _ = next.Snapshot();
+        Assert.Equal(before, old.Snapshot());
+        Assert.Same(next, next.UpgradeLegacy());
+        Assert.Equal("rtl", next.Binding!.Direction);
+        Assert.Equal(a.Id, Assert.Single(next.Binding.Chapters).Id);
+        Assert.Equal(b.Id, next.Pages[1].Id);
+        Assert.NotEqual(next.Pages[0].Elements[0].Id, next.Pages[1].Elements[0].Id);
+    }
+
+    [Fact]
     public void InvalidReferencesAndCropsFailBeforeSaving()
     {
         var photo = new Element(Guid.NewGuid(), "photo", 0, 0, 80, 80, 1, Media: Guid.NewGuid());
