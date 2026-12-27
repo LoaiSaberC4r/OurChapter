@@ -1,12 +1,34 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 namespace OurChapter.Domain;
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record Appearance(double Opacity = 1, double Radius = 0, bool Shadow = false, bool FlipX = false, bool FlipY = false,
+    string Fit = "contain", double PanX = .5, double PanY = .5, double Zoom = 1, bool Locked = false, bool Hidden = false,
+    Guid? Group = null, string Direction = "auto", double LineHeight = 1.5, double Spacing = 0, double Seconds = 1)
+{
+    public void Validate()
+    {
+        Rule.Require(Opacity is >= 0 and <= 1 && Radius is >= 0 and <= 5000 && Fit is "contain" or "cover" &&
+            PanX is >= 0 and <= 1 && PanY is >= 0 and <= 1 && Zoom is >= 1 and <= 4 && Group != Guid.Empty &&
+            Direction is "auto" or "ltr" or "rtl" && LineHeight is >= .8 and <= 4 && Spacing is >= -4 and <= 50 &&
+            Seconds is >= .5 and <= 2, "canvas.bounds");
+    }
+}
+public sealed record Attachment(Guid Id, string Kind);
+public sealed record Chapter(Guid Id, string Title);
+public sealed record PageDetails(Guid? ChapterId = null, Guid? Spread = null, string? CoverSide = null, double Volume = 1, bool Loop = false);
+public sealed record Binding(string Direction, Chapter[] Chapters, double Volume = 1, bool Loop = false);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Element(Guid Id, string Kind, double X, double Y, double Width, double Height, int Layer,
     double Rotation = 0, string? Text = null, Guid? Media = null, string? Color = null, string? Font = null, double FontSize = 18,
     string Alignment = "start", string? Link = null, string? Animation = null, string? Icon = null, bool Loop = false, bool Autoplay = false,
     string? SourceField = null, Guid? Qr = null, bool Print = true, bool Bold = false, bool Italic = false,
-    bool ContinueAcrossPages = false, string? PrintFallback = null, double Volume = 1)
+    bool ContinueAcrossPages = false, string? PrintFallback = null, double Volume = 1,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Appearance? Style = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Attachment[]? Attachments = null)
 {
     // Schema 1 stores the artwork itself (a named primitive or literal glyphs)
     // in Icon. Never interpret this field as markup, a URL or a live catalog ID.
@@ -35,27 +57,41 @@ public sealed record Element(Guid Id, string Kind, double X, double Y, double Wi
         Rule.Require(Volume is >= 0 and <= 1, "playback.volume");
         Rule.Require(Animation is null or "fade" or "slide" or "zoom" or "pulse");
         Rule.Require(Link == null || Uri.TryCreate(Link, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "");
+        Style?.Validate();
+        Rule.Require(Media != Guid.Empty && (Attachments == null || Kind == "note" && Attachments.Length <= 12 &&
+            Attachments.All(a => a != null && a.Id != Guid.Empty && a.Kind is "audio" or "video" or "photo")));
+        Rule.Require(Kind != "qr" || Style == null || Style is { FlipX: false, FlipY: false, Zoom: 1, Opacity: 1, Radius: 0, Shadow: false });
         Canvas.CheckColor(Color);
     }
 }
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Canvas(Guid Id, int Width, int Height, Element[] Elements, string? Chapter = null, string? Background = null,
-    string? Transition = null, Guid? Audio = null, int Schema = 1, Guid? SourceMemory = null)
+    string? Transition = null, Guid? Audio = null, int Schema = 1, Guid? SourceMemory = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PageDetails? Details = null)
 {
     public static void CheckColor(string? value) => Rule.Require(value == null || Regex.IsMatch(value, @"\A#[0-9A-Fa-f]{6}\z"), "canvas.color");
     public void Validate()
     {
-        Rule.Require(Schema == 1 && Id != Guid.Empty && Width is > 0 and <= 10000 && Height is > 0 and <= 10000 && Elements is { Length: <= 500 });
+        Rule.Require(((Schema == 1 && Details == null) || (Schema == 2 && Details is { Volume: >= 0 and <= 1, CoverSide: null or "front" or "back" })) && Id != Guid.Empty && Width is > 0 and <= 10000 && Height is > 0 and <= 10000 && Elements is { Length: <= 500 });
         CheckColor(Background);
         Rule.Require(Transition is null or "fade" or "turn" or "flip" or "slide" && (Chapter?.Length ?? 0) <= 200);
-        foreach (var item in Elements!) Rule.Found(item).Validate();
+        foreach (var item in Elements!)
+        {
+            Rule.Found(item).Validate();
+            Rule.Require(Schema == 2 || item.Style == null && item.Attachments == null);
+            if (Schema == 2 && item.Kind == "note")
+                Rule.Require(!string.IsNullOrWhiteSpace(item.Text) || item.Attachments?.Length > 0);
+        }
         Rule.Require(Elements.Select(e => e.Id).Distinct().Count() == Elements.Length, "canvas.duplicate");
     }
 }
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Design(string Title, Canvas[] Pages, Guid? Cover = null, string? Theme = null, string? Template = null, Guid? Soundtrack = null,
-    string? Description = null, string? Dedication = null, string Size = "A4", bool Landscape = false, string? Language = null)
+    string? Description = null, string? Dedication = null, string Size = "A4", bool Landscape = false, string? Language = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Binding? Binding = null)
 {
     public static Design Parse(string json) => JsonSerializer.Deserialize<Design>(json)!;
-    public IEnumerable<Guid> MediaIds() => Pages.SelectMany(p => p.Elements.Select(x => x.Media).Append(p.Audio)).Append(Cover).Append(Soundtrack)
+    public IEnumerable<Guid> MediaIds() => Pages.SelectMany(p => p.Elements.SelectMany(e => (e.Attachments ?? []).Select(a => (Guid?)a.Id).Append(e.Media)).Append(p.Audio)).Append(Cover).Append(Soundtrack)
         .Where(x => x.HasValue).Select(x => x!.Value).Distinct();
     public string Snapshot()
     {
@@ -65,6 +101,41 @@ public sealed record Design(string Title, Canvas[] Pages, Guid? Cover = null, st
         Rule.Require(Pages is { Length: <= 500 } && (Theme?.Length ?? 0) <= 200 && (Template?.Length ?? 0) <= 200);
         foreach (var page in Pages!) Rule.Found(page).Validate();
         Rule.Require(Pages.Select(x => x.Id).Distinct().Count() == Pages.Length);
+        if (Binding == null) Rule.Require(Pages.All(p => p.Schema == 1));
+        else
+        {
+            Rule.Require(Binding is { Direction: "ltr" or "rtl", Volume: >= 0 and <= 1, Chapters.Length: <= 500 }
+                && !(Size == "square" && Landscape));
+            var chapters = new HashSet<Guid>();
+            foreach (var chapter in Binding.Chapters)
+            {
+                Rule.Require(chapter != null && chapter.Id != Guid.Empty && chapters.Add(chapter.Id));
+                Rule.Text(chapter!.Title, 200);
+            }
+            var identities = new HashSet<Guid>(Pages.Select(p => p.Id));
+            var groups = new HashSet<Guid>();
+            var spreads = new HashSet<Guid>();
+            for (var i = 0; i < Pages.Length; i++)
+            {
+                var page = Pages[i];
+                var detail = Rule.Found(page.Details);
+                Rule.Require(page.Schema == 2 && (detail.ChapterId == null || chapters.Contains(detail.ChapterId.Value)));
+                Rule.Require(detail.CoverSide == null || detail.Spread == null && detail.ChapterId == null &&
+                    (detail.CoverSide == "front" ? i == 0 : i == Pages.Length - 1));
+                if (detail.Spread is Guid pair)
+                {
+                    if (i == 0 || Pages[i - 1].Details?.Spread != pair)
+                        Rule.Require(pair != Guid.Empty && spreads.Add(pair) && i + 1 < Pages.Length &&
+                            Pages[i + 1].Details?.Spread == pair && page.Width == Pages[i + 1].Width &&
+                            page.Height == Pages[i + 1].Height && detail.ChapterId == Pages[i + 1].Details?.ChapterId);
+                    else Rule.Require(i < 2 || Pages[i - 2].Details?.Spread != pair);
+                }
+                Rule.Require(page.Elements.All(e => identities.Add(e.Id)), "canvas.duplicate");
+                foreach (var group in page.Elements.Select(e => e.Style?.Group).OfType<Guid>().Distinct())
+                    Rule.Require(groups.Add(group));
+            }
+            Rule.Require(!groups.Overlaps(identities));
+        }
         var json = JsonSerializer.Serialize(this);
         Rule.Require(json.Length <= 4_000_000, "canvas.large", 413);
         return json;

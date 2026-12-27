@@ -50,7 +50,7 @@ internal static class Composer
         var colors = theme ?? new Palette("#FFFFFF", "#202020", "sans-serif");
         Element TextBox(string text, int y, int h, int point, string? field = null) =>
             new(Guid.NewGuid(), "text", 40, y, width - 80, h, 2, Text: text, Color: colors.Text, Font: colors.Font, FontSize: point, SourceField: field);
-        IEnumerable<Canvas> MakePages(Memory memory)
+        IEnumerable<Canvas> MakePages(Memory memory, Placement? placement = null)
         {
             var ordered = memory.Photos.OrderByDescending(p => p.AssetId == memory.Primary).ThenBy(p => p.Position).Select(p => p.AssetId).ToList();
             var seen = new List<long>();
@@ -62,11 +62,12 @@ internal static class Composer
                 return false;
             }
             // Deprioritize similar shots without discarding distinct source photographs.
-            ordered = ordered.OrderBy(Similar).ToList();
+            ordered = placement == null ? ordered.OrderBy(Similar).ToList()
+                : placement.Photos?.Select(a => a.Id).ToList() ?? ordered.Except(placement.Exclude ?? []).ToList();
             var chapter = Chapter(memory);
             var first = true;
-            var perPage = style switch { "compact" => 6, "photoFirst" => 1, "storyFirst" => 2, _ => photos[memory.Primary].Height > photos[memory.Primary].Width ? 2 : 4 };
-            var primary = photos[memory.Primary];
+            var perPage = style switch { "compact" => 6, "photoFirst" => 1, "storyFirst" => 2, _ => photos[ordered[0]].Height > photos[ordered[0]].Width ? 2 : 4 };
+            var primary = photos[ordered[0]];
             var paper = size == "A5" ? 148 : 210;
             var printScale = (double)paper / Math.Min(width, height);
             var fittedDpi = 25.4 / printScale * Math.Max(primary.Width / (width - 80d), primary.Height / (height - 280d));
@@ -117,6 +118,41 @@ internal static class Composer
                         chapter, colors.Background, SourceMemory: memory.Id);
                 }
             }
+        }
+        if (r.Placements != null)
+        {
+            var sources = selected.ToDictionary(m => m.Id);
+            var coverId = r.Cover;
+            void Add(Canvas page)
+            {
+                Require(pages.Count < 500, "book.limit", 409);
+                pages.Add(page with { Schema = 2, Details = page.Details ?? new() });
+            }
+            foreach (var placement in r.Placements)
+            {
+                if (placement.Memory != null)
+                {
+                    foreach (var page in MakePages(sources[placement.Memory.Id], placement)) Add(page);
+                }
+                else foreach (var a in placement.Photos!)
+                    Add(new(Guid.NewGuid(), width, height, [new(Guid.NewGuid(), "photo", 40, 40, width - 80, height - 80, 1,
+                        Media: a.Id)], Background: colors.Background));
+            }
+            if (coverId.HasValue)
+            {
+                Require(pages.Count < 500, "book.limit", 409);
+                pages.Insert(0, new(Guid.NewGuid(), width, height, [TextBox(r.Title, 40, 160, 36),
+                    new(Guid.NewGuid(), "photo", 60, 210, width - 120, height - 280, 1, Media: coverId, Style: new(Fit: "cover"))],
+                    Background: colors.Background, Schema: 2, Details: new(CoverSide: "front")));
+            }
+            if (!string.IsNullOrWhiteSpace(r.Dedication))
+            {
+                Require(pages.Count < 500, "book.limit", 409);
+                pages.Insert(coverId.HasValue ? 1 : 0, new(Guid.NewGuid(), width, height,
+                    [TextBox(r.Dedication, 120, height - 240, 24)], Background: colors.Background, Schema: 2, Details: new()));
+            }
+            return new(r.Title, pages.ToArray(), coverId, r.Theme?.ToString(), Description: r.Description,
+                Dedication: r.Dedication, Size: size, Landscape: landscape, Language: language, Binding: new(language == "ar" ? "rtl" : "ltr", []));
         }
         var cover = selected[0].Primary;
         if (original == null)

@@ -44,5 +44,5 @@ with pymupdf.open(stream=(root / "print.sample").read_bytes(), filetype="pdf") a
     assert page.get_fonts() and all(document.extract_font(font[0])[3] for font in page.get_fonts())
     raster = page.get_pixmap(dpi=240)
     code = zxingcpp.read_barcode(Image.frombytes("RGB", (raster.width, raster.height), raster.samples))
-    assert code and code.text == "https://example.test/api/v1/qr/" + expected
+    assert code and code.text == "https://example.test/qr/" + expected
     print("A5 landscape, images, embedded fonts, link and dynamic QR passed", elapsed, "ms for queue drain")

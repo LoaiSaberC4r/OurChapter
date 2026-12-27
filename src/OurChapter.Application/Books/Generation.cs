@@ -3,10 +3,13 @@ using System.Globalization;
 using OurChapter.Application.Library;
 namespace OurChapter.Application.Books;
 
+// Each entry is a placement. An absent photo list selects the whole memory.
+public sealed record Placement(Selection? Memory, Selection[]? Photos = null, Guid[]? Exclude = null);
 public sealed record Generate(Guid Operation, string Title, string Strategy, Guid[]? Memories = null, int? Year = null,
     int? Month = null, Guid? Category = null, DateOnly? From = null, DateOnly? Until = null, string Group = "chronological",
     string[]? Styles = null, string Size = "A4", bool Landscape = false, Guid? Theme = null, Guid? Book = null, int? Version = null,
-    string? Change = null, Guid? Page = null, string? Chapter = null) : ICommand;
+    string? Change = null, Guid? Page = null, string? Chapter = null, Placement[]? Placements = null,
+    Guid? Cover = null, string? Language = null, string? Description = null, string? Dedication = null, Guid? Template = null) : ICommand;
 public sealed record AcceptProposal(Guid Job, Guid Operation, int Index, Guid? Book = null) : ICommand;
 public sealed record Proposal(string Style, Design Design, Warning[] Warnings);
 public sealed record Proposals(Selection[] Sources, Selection[] Media, Proposal[] Choices);
@@ -24,8 +27,13 @@ public sealed class GenerationValidator : AbstractValidator<Generate>
         RuleFor(x => x.Styles).Must(x => x == null || x.Length is > 0 and <= 3 && x.Distinct().Count() == x.Length &&
             x.All(s => s is "balanced" or "compact" or "photoFirst" or "storyFirst"));
         RuleFor(x => x.Memories).Must(ids => ids == null || ids.Length is > 0 and <= 500 && !ids.Contains(Guid.Empty));
+        RuleFor(x => x.Placements).Must((x, list) => list == null || x.Strategy == "ordered" && x.Book == null &&
+            list.Length is > 0 and <= 500 && list.All(p => p != null && (p.Memory != null || p.Photos is { Length: > 0 }) &&
+            (p.Photos == null || p.Photos.Length is > 0 and <= 100 && p.Photos.All(a => a != null && a.Version > 0)) &&
+            (p.Exclude?.Length ?? 0) <= 100));
         RuleFor(x => x.Strategy).Must((x, strategy) => strategy switch
         {
+            "ordered" => x.Placements != null && x.Memories == null,
             "year" => x.Year is >= 1 and <= 9999,
             "month" => x.Year is >= 1 and <= 9999 && x.Month is >= 1 and <= 12,
             "category" => x.Category.HasValue,
@@ -72,7 +80,7 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
     {
         var space = actor.Space;
         Require((r.Styles?.Length ?? 1) <= limits.MaximumProposals);
-        var ids = r.Memories?.Distinct().ToArray() ?? [];
+        var ids = r.Placements?.Select(p => p.Memory?.Id).OfType<Guid>().Distinct().ToArray() ?? r.Memories?.Distinct().ToArray() ?? [];
         var memories = db.Memories.Where(m => m.SpaceId == space && m.Deleted == null);
         memories = r.Strategy switch
         {
@@ -84,7 +92,7 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
                 db.Categories.Any(a => a.Id == c.CategoryId && a.SpaceId == space && !a.Hidden && a.Deleted == null))),
             "favorites" => memories.Where(m => db.Interactions.Any(i => i.Target == m.Id && i.Resource == "memory" &&
                 i.SpaceId == space && (i.Kind == "shared-favorite" || i.Kind == "favorite" && i.UserId == actor.User))),
-            "selectedMemories" => memories.Where(m => ids.Contains(m.Id)),
+            "selectedMemories" or "ordered" => memories.Where(m => ids.Contains(m.Id)),
             "completeJourney" => memories,
             _ => throw new Rule("invalid")
         };
@@ -92,16 +100,22 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
             .Include(m => m.Photos).ToListAsync(ct);
         var selectedIds = selected.Select(m => m.Id).ToArray();
         await db.Memories.Where(m => m.SpaceId == space && selectedIds.Contains(m.Id)).Include(m => m.Categories).LoadAsync(ct);
-        Require(selected.Count > 0 && (r.Strategy != "selectedMemories" || selected.Count == ids.Length), "missing", 404);
+        Require(r.Placements != null ? selected.Count == ids.Length : selected.Count > 0 && (r.Strategy != "selectedMemories" || selected.Count == ids.Length), "missing", 404);
         Require(selected.Count <= 500, "book.limit", 409);
         if (r.Group == "manual") selected = selected.OrderBy(m => Array.IndexOf(ids, m.Id)).ToList();
         var categories = selected.SelectMany(m => m.Categories.Select(c => c.CategoryId)).Distinct().ToArray();
         var labels = await db.Categories.Where(c => c.SpaceId == space && categories.Contains(c.Id) && c.Deleted == null && !c.Hidden)
             .ToDictionaryAsync(c => c.Id, c => actor.Language == "ar" ? c.Arabic ?? c.Name : c.Name, ct);
-        var photoIds = selected.SelectMany(m => m.Photos.Select(p => p.AssetId)).Distinct().ToArray();
+        var photoIds = r.Placements == null
+            ? selected.SelectMany(m => m.Photos.Select(p => p.AssetId)).Distinct().ToArray()
+            : OrderedPhotos(r.Placements, selected);
         var photos = await db.Assets.AsNoTracking().Where(a => a.SpaceId == space && a.Scope == "shared" && a.Kind == "photo" &&
             a.Deleted == null && a.State == "ready" && photoIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
         Require(photos.Count == photoIds.Length, "media.unavailable", 404);
+        if (r.Placements != null)
+            Require(r.Placements.SelectMany(p => p.Photos ?? []).All(a => photos[a.Id].Version == a.Version), "proposal.stale", 409);
+        var template = r.Template == null ? null : Found(await db.Catalog.AsNoTracking().SingleOrDefaultAsync(c =>
+            c.Id == r.Template && c.Published && c.Kind == "template", ct));
         Palette? palette = null;
         if (r.Theme.HasValue)
         {
@@ -113,7 +127,10 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
         foreach (var style in r.Styles ?? ["balanced"])
         {
             ct.ThrowIfCancellationRequested();
-            var design = Composer.Build(r, selected, labels, photos, style, actor.Language, palette, current);
+            var design = Composer.Build(r, selected, labels, photos, style, r.Language ?? actor.Language, palette, current);
+            if (template != null)
+                design = design with { Template = $"{template.Id}/{template.Version}", Pages = design.Pages.Select(p =>
+                    p.Details?.CoverSide != null ? p : Layouts.Bind(p, Found(template.Definition))).ToArray() };
             await Studio.Validate(db, actor, design, ct);
             proposals.Add(new(style, design, await Quality(design, ct)));
         }
@@ -123,6 +140,37 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
         Require(media.Length == references.Length, "media.unavailable", 404);
         return new(selected.Select(m => new Selection(m.Id, m.Version)).ToArray(), media, proposals.ToArray());
     }
+    private static Guid[] OrderedPhotos(Placement[] placements, List<Memory> selected)
+    {
+        var byId = selected.ToDictionary(m => m.Id);
+        var ids = new HashSet<Guid>();
+        foreach (var p in placements)
+        {
+            if (p.Memory is { } source)
+            {
+                var memory = Found(byId.GetValueOrDefault(source.Id));
+                Require(source.Version == memory.Version, "proposal.stale", 409);
+                var members = memory.Photos.Select(a => a.AssetId).ToHashSet();
+                Require((p.Exclude ?? []).All(members.Contains), "media.unavailable", 404);
+                members.ExceptWith(p.Exclude ?? []);
+                Require(members.Count > 0 && (p.Photos == null || p.Photos.All(a => members.Contains(a.Id))), "media.unavailable", 404);
+                ids.UnionWith(p.Photos?.Select(a => a.Id) ?? members);
+            }
+            else
+            {
+                Require(p.Exclude == null && p.Photos != null);
+                ids.UnionWith(p.Photos!.Select(a => a.Id));
+            }
+        }
+        return ids.ToArray();
+    }
+    public Task<List<Guid>> Pending(CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        return operations.Mine.Where(o => o.Kind == "generation" && o.Expires > now && o.Result == null)
+            .OrderByDescending(o => o.Created).Take(20).Select(o => o.Id).ToListAsync(ct);
+    }
+
     public async Task<Warning[]> Quality(Design design, CancellationToken ct)
     {
         var warnings = new List<Warning>();
@@ -148,7 +196,7 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
                 if (e.Text is { } value && value.Any(c => c is >= '\u0600' and <= '\u06ff') && value.Any(char.IsAsciiLetter))
                     warnings.Add(new("text.mixedDirection", e.Id));
                 if (e.Kind == "photo" && assets.TryGetValue(e.Media!.Value, out var a) &&
-                    Math.Max(a.Width / (e.Width * scale), a.Height / (e.Height * scale)) * 25.4 < 300)
+                    (e.Style?.Fit == "cover" ? Math.Min(a.Width / (e.Width * scale), a.Height / (e.Height * scale)) : Math.Max(a.Width / (e.Width * scale), a.Height / (e.Height * scale))) * 25.4 / (e.Style?.Zoom ?? 1) < 300)
                     warnings.Add(new("print.resolution", e.Id));
                 if (e.Kind == "text" && e.Text is string text && Composer.Split(text, e.Width, e.Height, e.FontSize).Skip(1).Any())
                     warnings.Add(new("text.overflow", e.Id));
@@ -164,6 +212,9 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
     {
         Require(row.Expires > clock.GetUtcNow(), "proposal.expired", 409);
         var spec = JsonSerializer.Deserialize<Generate>(row.Parameters!)!;
+        if (spec.Template != null || spec.Theme != null)
+            Require(await db.Catalog.CountAsync(c => c.Published && (c.Id == spec.Template || c.Id == spec.Theme), ct)
+                == (spec.Template != null ? 1 : 0) + (spec.Theme != null ? 1 : 0), "proposal.stale", 409);
         if (spec.Book.HasValue && row.Result == null) await Editable(spec, ct);
         var ids = proposals.Sources.Select(s => s.Id).ToArray();
         var assets = proposals.Media.Select(s => s.Id).ToArray();
@@ -197,7 +248,7 @@ public sealed class Generation(IStore db, Actor actor, Operations operations, Ti
         var revision = spec.Book.HasValue ? book.Save(spec.Version!.Value, actor.User, input.Operation, design)
             : book.Record(actor.User, input.Operation, "draft");
         book.Stamp(clock.GetUtcNow(), !spec.Book.HasValue);
-        db.Revisions.Add(revision with { RequestHash = receipt.Fingerprint });
+        db.Revisions.Add(revision with { RequestHash = receipt.Fingerprint, Recorded = clock.GetUtcNow() });
         await Journey.Activity.Partner(db, actor, "book", book.Id, clock.GetUtcNow(), ct);
         row.Finish(book.Id, book.Version);
         receipt.Finish(book.Id, book.Version);

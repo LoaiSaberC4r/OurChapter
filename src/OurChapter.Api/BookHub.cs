@@ -12,10 +12,15 @@ namespace OurChapter.Api;
 public sealed record Subscription(Guid User, Guid Session, Guid Space, Guid Book, bool Memory = false);
 public sealed class Presence
 {
+    internal ConcurrentDictionary<(Guid Space, Guid Book), Reading> Rooms { get; } = new();
+    internal ConcurrentDictionary<string, Pointer> Pointers { get; } = new();
     public Guid Instance { get; } = Guid.NewGuid();
     public ConcurrentDictionary<string, (int Version, int People)> Seen { get; } = new();
     public ConcurrentDictionary<string, Subscription> Active { get; } = new();
 }
+
+public sealed record Pointer(Guid Page, Guid? Element, double X, double Y, DateTimeOffset At);
+public sealed record ReadingView(Reading Room, bool Host, bool Controls);
 
 public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, Presence presence, LiveChanges updates, TimeProvider clock) : Hub
 {
@@ -104,8 +109,73 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         presence.Active[Context.ConnectionId] = current;
         return await updates.Joined(current, Context.ConnectionAborted);
     }
+    private async Task<Subscription> AuthorizedBook()
+    {
+        var ct = Context.ConnectionAborted;
+        if (!presence.Active.TryGetValue(Context.ConnectionId, out var current) || current.Memory ||
+            !await access.Bind(current.User, current.Session, ct) || actor.Tenant != current.Space ||
+            !await db.Books.AnyAsync(b => b.Id == current.Book && b.SpaceId == current.Space && b.Deleted == null, ct))
+            throw new HubException("denied");
+        return current;
+    }
+
+    public async Task<Pointer?> Point(Guid page, Guid? element, double x, double y)
+    {
+        var member = await AuthorizedBook();
+        var now = clock.GetUtcNow();
+        if (x is >= 0 and <= 1 && y is >= 0 and <= 1 &&
+            (!presence.Pointers.TryGetValue(Context.ConnectionId, out var last) || last.At.AddMilliseconds(200) < now))
+            presence.Pointers[Context.ConnectionId] = new(page, element, x, y, now);
+        return presence.Pointers.Where(p => p.Value.At.AddSeconds(5) > now && presence.Active.TryGetValue(p.Key, out var other)
+            && other.Space == member.Space && other.Book == member.Book && !other.Memory && other.User != member.User)
+            .OrderByDescending(p => p.Value.At).Select(p => p.Value).FirstOrDefault();
+    }
+
+    public async Task<ReadingView?> ReadTogether(string action, Guid? session, int revision, Guid? page, int sequence)
+    {
+        var member = await AuthorizedBook();
+        var key = (member.Space, member.Book);
+        var ct = Context.ConnectionAborted;
+        var now = clock.GetUtcNow();
+        foreach (var stale in presence.Rooms.Where(p => p.Value.Until <= now)) presence.Rooms.TryRemove(stale);
+        presence.Rooms.TryGetValue(key, out var room);
+        if (room != null && (room.Host != member.User && room.Guest != member.User || room.Until <= now))
+            throw new HubException("denied");
+        if (action != "state")
+        {
+            if (action is "turn" or "invite")
+            {
+                var number = room?.Revision ?? revision;
+                var snapshot = await db.Revisions.AsNoTracking().Where(r => r.SpaceId == member.Space &&
+                    r.BookId == member.Book && r.Number == number).Select(r => r.Snapshot).SingleOrDefaultAsync(ct);
+                if (snapshot == null || !Design.Parse(snapshot).Pages.Any(p => p.Id == page)) throw new HubException("denied");
+            }
+            if (action == "invite" && room == null && page.HasValue)
+            {
+                var guest = await db.Members.Where(m => m.SpaceId == member.Space && m.UserId != member.User)
+                    .Select(m => (Guid?)m.UserId).SingleOrDefaultAsync(ct);
+                if (!guest.HasValue) throw new HubException("denied");
+                room = new(Guid.NewGuid(), member.User, guest.Value, revision, page.Value, now.AddMinutes(5), member.User);
+                if (!presence.Rooms.TryAdd(key, room)) throw new HubException("conflict");
+                db.Notices.Add(new Notice { UserId = guest.Value, SpaceId = member.Space, Resource = member.Book,
+                    Kind = "book", Source = room.Id, At = now });
+                await db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                if (room == null || room.Id != session) throw new HubException("conflict");
+                var next = room.Apply(member.User, action, page, sequence, now);
+                if (next == null) presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
+                else if (!presence.Rooms.TryUpdate(key, next, room)) throw new HubException("conflict");
+                room = next;
+            }
+        }
+        return room == null ? null : new(room, room.Host == member.User, room.Controller == member.User);
+    }
+
     private async Task Leave()
     {
+        presence.Pointers.TryRemove(Context.ConnectionId, out _);
         if (!presence.Active.TryRemove(Context.ConnectionId, out var prior)) return;
         presence.Seen.TryRemove(Context.ConnectionId, out _);
         await db.Set<LiveMember>().Where(x => x.Instance == presence.Instance && x.Connection == Context.ConnectionId).ExecuteDeleteAsync();

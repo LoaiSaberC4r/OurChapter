@@ -45,8 +45,26 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
         var template = JsonSerializer.Deserialize<Canvas>(json, JsonSerializerOptions.Web) ?? throw new Rule("catalog.definition");
         template.Validate();
         Require(template.Audio == null && template.SourceMemory == null &&
-            template.Elements.All(e => e.Media == null && e.Qr == null && e.SourceField == null), "template.external");
+            template.Elements.All(e => e.Media == null && e.Qr == null && e.SourceField == null && e.Attachments == null && e.Link == null && e.Kind != "note"), "template.external");
         return template;
+    }
+
+    internal static Canvas Bind(Canvas current, string definition)
+    {
+        var template = Template(definition);
+        var slots = template.Elements.Where(e => e.Kind is "placeholder" or "text" or "date").ToList();
+        var elements = new List<Element>();
+        foreach (var item in current.Elements)
+        {
+            var slot = slots.FirstOrDefault(e => e.Kind == item.Kind || e.Kind == "placeholder" && item.Kind == "photo");
+            if (slot == null || item.Style?.Locked == true) { elements.Add(item); continue; }
+            slots.Remove(slot);
+            elements.Add(item with { X = slot.X * current.Width / template.Width, Y = slot.Y * current.Height / template.Height,
+                Width = slot.Width * current.Width / template.Width, Height = slot.Height * current.Height / template.Height });
+        }
+        elements.AddRange(template.Elements.Where(e => e.Kind is not ("placeholder" or "text" or "date"))
+            .Select(e => e with { Id = Guid.NewGuid() }));
+        return current with { Background = template.Background ?? current.Background, Elements = elements.ToArray() };
     }
 
     private static Palette Theme(string json)
@@ -75,12 +93,12 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
         {
             var template = Template(json);
             var page = template with { Id = command.Page ?? Guid.NewGuid() };
-            if (command.Page == null) pages.Add(page);
+            if (command.Page == null) pages.Add(current.Design.Binding == null ? page : page with { Schema = 2, Details = new() });
             else
             {
                 var index = pages.FindIndex(x => x.Id == command.Page);
                 Require(index >= 0, "missing", 404);
-                pages[index] = page;
+                pages[index] = Bind(pages[index], json);
             }
             next = current.Design with { Pages = pages.ToArray(), Template = key };
         }

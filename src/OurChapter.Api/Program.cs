@@ -168,6 +168,26 @@ if (spaEnabled)
     });
 }
 app.UseCors(CorsPolicyNames.Default);
+app.Use(async (context, next) =>
+{
+    var request = context.Request;
+    if (request.Path.StartsWithSegments("/api/v1/books") && request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) == true)
+    {
+        const long limit = 16_000_000;
+        if (request.ContentLength > limit) { context.Response.StatusCode = 413; return; }
+        if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } feature)
+            feature.MaxRequestBodySize = limit;
+    }
+    // A legacy printed address only navigates on an HTML document request. API fetches remain authenticated JSON.
+    if (HttpMethods.IsGet(request.Method) && request.Path.StartsWithSegments("/api/v1/qr", out var tail) &&
+        Guid.TryParseExact(tail.Value?.Trim('/'), "D", out var id) &&
+        request.Headers["Sec-Fetch-Dest"] == "document" && request.Headers.Accept.ToString().Contains("text/html", StringComparison.OrdinalIgnoreCase))
+    {
+        context.Response.Redirect("/qr/" + id);
+        return;
+    }
+    await next();
+});
 app.UseAuthentication();
 app.UseRateLimiter();
 app.Use(async (context, next) =>

@@ -30,6 +30,7 @@ public sealed class Book : Recoverable
     public Revision Save(int expected, Guid user, Guid operation, Design design)
     {
         Editable(expected);
+        Rule.Require(design.Binding != null || Design.Parse(Snapshot).Binding == null, "canvas.upgrade", 409);
         var json = design.Snapshot();
         var prior = Cursor;
         Advance(expected); Cursor = Version; ClearRedo();
@@ -74,5 +75,15 @@ public sealed class Book : Recoverable
 }
 public sealed record Revision(Guid SpaceId, Guid BookId, Guid Author, int Number, Guid Operation, string Snapshot, string Action, int? Parent) : ITenant
 {
+    public DateTimeOffset? Recorded { get; init; }
     public string? RequestHash { get; init; }
+}
+
+public sealed class Bookmark : ITenant
+{
+    public Guid SpaceId { get; init; }
+    public Guid BookId { get; init; }
+    public int Revision { get; init; }
+    public Guid UserId { get; init; }
+    public Guid PageId { get; set; }
 }

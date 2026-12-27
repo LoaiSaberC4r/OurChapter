@@ -1,13 +1,14 @@
 using OurChapter.Application.Library;
 namespace OurChapter.Application.Books;
 
+public sealed record ShelfQuery(string? Search = null, bool? Draft = null, int Offset = 0, string Sort = "recent");
 public sealed record NewBook(Guid Operation, Design Design);
 public sealed record QuickBook(Guid Operation, string Title, Guid[] Memories);
 public sealed record BookEdit(Guid Operation, int Version, Design Design, Guid? LayoutPreview = null);
 public sealed record PageEdit(Guid Operation, int Version, Canvas Page, int Position);
 public sealed record Transition(Guid Operation, int Version, Guid? LayoutPreview = null);
-public sealed record BookInfo(Guid Id, string Title, bool Final, int Version, DateTimeOffset? Created, DateTimeOffset? Updated, Guid? CoverMediaId);
-public sealed record RevisionInfo(int Number, Guid Author, string Action);
+public sealed record BookInfo(Guid Id, string Title, bool Final, int Version, DateTimeOffset? Created, DateTimeOffset? Updated, Guid? CoverMediaId, int PageCount = 0, int ChapterCount = 0, int Editions = 0);
+public sealed record RevisionInfo(int Number, Guid Author, string Action, DateTimeOffset? Recorded = null);
 internal sealed record SourceExpectation(Guid Id, int Version);
 public sealed record BookView(Guid Id, int Version, bool Final, Design Design);
 public interface IRealtime { Task Publish(Changed change, CancellationToken ct); }
@@ -17,6 +18,11 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
     public IQueryable<Book> Visible() => db.Books.Where(x => x.SpaceId == actor.Space && x.Deleted == null);
     private async Task<Book> Load(Guid id, CancellationToken ct) => Found(await Visible().SingleOrDefaultAsync(x => x.Id == id, ct));
     public Task<List<BookInfo>> List(bool? draft, int offset, CancellationToken ct) => db.ListBooks(actor.Space, actor.User, draft, offset, ct);
+    public Task<List<BookInfo>> Search(ShelfQuery query, CancellationToken ct)
+    {
+        Require((query.Search?.Length ?? 0) <= 200 && query.Offset >= 0 && query.Sort is "recent" or "title" or "oldest");
+        return db.ListBooks(actor.Space, actor.User, query.Draft, query.Offset, ct, query.Search?.Trim(), query.Sort);
+    }
     public async Task<BookView> Get(Guid id, CancellationToken ct)
     {
         var b = await Load(id, ct);
@@ -51,7 +57,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             {
                 Audio = Keep(page.Audio),
                 Elements = page.Elements.Select(e => e.Media.HasValue && !ready.Contains(e.Media.Value)
-                    ? e with { Media = null, Kind = "placeholder", SourceField = null, Text = null, Link = null, Icon = null, PrintFallback = null } : e).ToArray()
+                    ? e with { Media = null, Kind = "placeholder", SourceField = null, Text = null, Link = null, Icon = null, PrintFallback = null } : e.Attachments == null ? e : e with { Attachments = e.Attachments.Where(a => ready.Contains(a.Id)).ToArray() }).ToArray()
             }).ToArray()
         }).ToArray();
     }
@@ -59,7 +65,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
     {
         Require(await Visible().AnyAsync(x => x.Id == id, ct), "missing", 404);
         return await db.Revisions.Where(x => x.SpaceId == actor.Space && x.BookId == id && x.Number > after).OrderBy(x => x.Number).Take(100)
-            .Select(x => new RevisionInfo(x.Number, x.Author, x.Action)).ToListAsync(ct);
+            .Select(x => new RevisionInfo(x.Number, x.Author, x.Action, x.Recorded)).ToListAsync(ct);
     }
     public async Task<Design> Import(string title, Guid[] ids, CancellationToken ct)
     {
@@ -79,13 +85,18 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         _ = design.Snapshot();
         var codes = design.Pages.SelectMany(p => p.Elements).Select(e => e.Qr).OfType<Guid>().Distinct().ToArray();
         if (codes.Length != 0)
-            Require(await Publishing.Publishing.EligibleCodes(db, actor.Space, codes).CountAsync(ct) == codes.Length, "qr.invalid");
+        {
+            var stored = codes.Except(db.Qr.Local.Where(c => c.SpaceId == actor.Space && db.Qr.Entry(c).State == EntityState.Added).Select(c => c.Id)).ToArray();
+            Require(await Publishing.Publishing.EligibleCodes(db, actor.Space, stored).CountAsync(ct) == stored.Length, "qr.invalid");
+        }
         var elements = design.Pages.SelectMany(p => p.Elements).Where(e => e.Media != null);
         foreach (var kind in new[] { "photo", "video", "audio" })
         {
             var values = elements.Where(e => e.Kind == kind).Select(e => e.Media!.Value);
             if (kind == "photo" && design.Cover is Guid cover) values = values.Append(cover);
             if (kind == "audio") values = values.Concat(design.Pages.Select(p => p.Audio).Append(design.Soundtrack).OfType<Guid>());
+            values = values.Concat(design.Pages.SelectMany(p => p.Elements).SelectMany(e => e.Attachments ?? [])
+                .Where(a => a.Kind == kind).Select(a => a.Id));
             await Assets.RequireReady(db, actor.Space, values, kind, ct);
         }
     }
@@ -111,7 +122,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
             if (source != null)
                 Require(await db.Memories.AnyAsync(x => x.SpaceId == actor.Space && x.Id == source.Id &&
                     x.Deleted == null && x.Version == source.Version, ct), "conflict", 409);
-            if (row.Action is "draft" or "save")
+            if (row.Action is "draft" or "save" or "finalize")
             {
                 var design = Design.Parse(row.Snapshot);
                 await Validate(db, actor, design, ct);
@@ -119,7 +130,7 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
                     await LayoutPreview.RequireReady(db, actor, row.BookId, preview.Value, design, clock.GetUtcNow(), ct);
             }
             book.Stamp(clock.GetUtcNow(), row.Action == "draft");
-            db.Revisions.Add(row);
+            db.Revisions.Add(row with { Recorded = clock.GetUtcNow() });
             await Journey.Activity.Partner(db, actor, "book", row.BookId, clock.GetUtcNow(), ct);
             return true;
         }, ct);
@@ -133,7 +144,18 @@ public sealed class Studio(IStore db, Actor actor, IRealtime realtime, TimeProvi
         Create(request.Operation, Operations.Fingerprint(request), () => Import(request.Title, request.Memories, ct), ct);
 
     public Task<Receipt> Copy(Guid id, Guid operation, CancellationToken ct) =>
-        Create(operation, Operations.Fingerprint(new { id, operation }), async () => (await Get(id, ct)).Design, ct);
+        Create(operation, Operations.Fingerprint(new { id, operation }), async () =>
+        {
+            var source = (await Get(id, ct)).Design;
+            var ids = source.Pages.SelectMany(p => p.Elements).Select(e => e.Qr).OfType<Guid>().Distinct().ToArray();
+            if (ids.Length == 0) return source;
+            var codes = await Publishing.Publishing.EligibleCodes(db, actor.Space, ids).AsNoTracking().ToListAsync(ct);
+            Require(codes.Count == ids.Length, "qr.invalid");
+            var clones = codes.ToDictionary(c => c.Id, c => QrReference.Create(actor.Space, c.Target, c.Kind, c.Scale, c.Color, c.Destination));
+            db.Qr.AddRange(clones.Values);
+            return source with { Pages = source.Pages.Select(p => p with { Elements = p.Elements.Select(e =>
+                e.Qr is Guid qr ? e with { Qr = clones[qr].Id } : e).ToArray() }).ToArray() };
+        }, ct);
 
     private async Task<Receipt> Create(Guid operation, string hash, Func<Task<Design>> load, CancellationToken ct)
     {

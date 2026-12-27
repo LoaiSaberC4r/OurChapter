@@ -421,9 +421,35 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SpaceId", "Deleted", "Final", "Updated", "Id");
+
                     b.ToTable("Books", "books");
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.Bookmark", b =>
+                {
+                    b.Property<Guid>("BookId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("PageId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SpaceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("BookId", "UserId", "Revision");
+
+                    b.HasIndex("SpaceId", "BookId");
+
+                    b.ToTable("Bookmarks", "books");
                 });
 
             modelBuilder.Entity("OurChapter.Domain.Capsule", b =>
@@ -1229,6 +1255,9 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.Property<int?>("Parent")
                         .HasColumnType("int");
 
+                    b.Property<DateTimeOffset?>("Recorded")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("RequestHash")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
@@ -2032,6 +2061,16 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.HasOne("OurChapter.Domain.Space", null)
                         .WithMany()
                         .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("OurChapter.Domain.Bookmark", b =>
+                {
+                    b.HasOne("OurChapter.Domain.Book", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId", "BookId")
+                        .HasPrincipalKey("SpaceId", "Id")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });

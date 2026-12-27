@@ -13,7 +13,7 @@ internal sealed class Encoder(IConfiguration config) : IQrEncoder
     {
         var root = new Uri(config["PublicOrigin"] ?? throw new InvalidOperationException("Set PublicOrigin"));
         Require(root.Scheme == "https" && root.UserInfo.Length == 0);
-        var address = new Uri(root, "/api/v1/qr/" + id);
+        var address = new Uri(root, "/qr/" + id);
         using var data = QRCodeGenerator.GenerateQrCode(address.AbsoluteUri, QRCodeGenerator.ECCLevel.Q);
         using var png = new PngByteQRCode(data);
         var bytes = png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true);

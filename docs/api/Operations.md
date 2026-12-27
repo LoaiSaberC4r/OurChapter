@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 216 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 222 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -70,11 +70,13 @@ The 216 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/books | Active membership or pending founder | NewBook | 200 Receipt |
 | GET | /api/v1/books/{id} | Active membership or pending founder | — (id) | 200 BookView |
 | GET | /api/v1/books/{id}/activities | Active membership or pending founder | — (id, before) | 200 AuditView[] |
+| PUT | /api/v1/books/{id}/bookmark | Active membership or pending founder | Anchor (id) | 200 Anchor |
 | PUT | /api/v1/books/{id}/canvas | Active membership or pending founder | BookEdit (id) | 200 Receipt |
 | GET | /api/v1/books/{id}/chapters | Active membership or pending founder | — (id) | 200 AnonymousTypeOfstringAndIEnumerableOfGuid[] |
 | POST | /api/v1/books/{id}/duplicate | Active membership or pending founder | — (id, operation) | 200 Receipt |
 | POST | /api/v1/books/{id}/finalize | Active membership or pending founder | Transition (id) | 200 Receipt |
 | POST | /api/v1/books/{id}/layout | Active membership or pending founder | ApplyLayout (id) | 200 Receipt |
+| GET | /api/v1/books/{id}/manifest | Active membership or pending founder | — (id, revision) | 200 Manifest |
 | PUT | /api/v1/books/{id}/pages | Active membership or pending founder | PageEdit (id) | 200 Receipt |
 | GET | /api/v1/books/{id}/pages/{page} | Active membership or pending founder | — (id, page) | 200 Canvas |
 | GET | /api/v1/books/{id}/pages/{page}/source | Active membership or pending founder | — (id, page) | 200 RefreshPreview |
@@ -91,6 +93,7 @@ The 216 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/books/{id}/undo | Active membership or pending founder | Transition (id) | 200 Receipt |
 | GET | /api/v1/books/{id}/versions/compare | Active membership or pending founder | — (id, from, to) | 200 Difference[] |
 | GET | /api/v1/books/automatic | Active membership or pending founder | — (Search, Category, Tag, Location, From, Until, Offset, Limit, View, Creator, Sort, Favorites, Categories, Tags, AllCategories, AllTags, ModifiedFrom, ModifiedUntil, MediaType, Favorite, Book, After) | 200 PageOfMemoryCard |
+| GET | /api/v1/books/generation/jobs | Requester and active membership | — | 200 string[] |
 | POST | /api/v1/books/generation/jobs | Requester and active membership | Generate | 202 Receipt |
 | GET | /api/v1/books/generation/jobs/{id} | Requester and active membership | — (id) | 200 WorkStatus |
 | POST | /api/v1/books/generation/jobs/{id}/accept | Requester and active membership | AcceptInput (id) | 200 Receipt |
@@ -100,6 +103,7 @@ The 216 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/books/generation/preview | Active membership or pending founder | Generate | 200 GenerationPreview |
 | GET | /api/v1/books/playback | Account | — | 200 AnonymousTypeOfMediaRightsAndbooleanAndbooleanAndbooleanAndbooleanAndAnonymousTypeOfintAndintAndintAndbooleanAndString[]AndstringAndstringAndString[] |
 | POST | /api/v1/books/quick | Active membership or pending founder | QuickBook | 200 Receipt |
+| POST | /api/v1/books/search | Active membership or pending founder | ShelfQuery | 200 BookInfo[] |
 | POST | /api/v1/capsules | Member and capsule policy | DraftCapsule | 200 Receipt |
 | GET | /api/v1/capsules | Member and capsule policy | — (offset) | 200 CapsuleView[] |
 | PUT | /api/v1/capsules/{id} | Member and capsule policy | DraftCapsule (id) | 200 Receipt |
@@ -124,6 +128,7 @@ The 216 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/exports/{id} | Requester and source access | — (id) | 200 OutputInfo |
 | DELETE | /api/v1/exports/{id} | Requester and source access | — (id) | 200 — |
 | GET | /api/v1/exports/{id}/download | Requester and source access | — (id) | 200/206 stream |
+| GET | /api/v1/exports/books/{id} | Requester and source access | — (id) | 200 PrintReceipt[] |
 | POST | /api/v1/imports | Requester and active membership | bytes (operation, format) | 200 Receipt |
 | GET | /api/v1/imports/{id} | Requester and active membership | — (id) | 200 WorkStatus |
 | POST | /api/v1/imports/{id}/cancel | Requester and active membership | — (id) | 200 Receipt |
@@ -197,6 +202,7 @@ The 216 operations below are generated from the test host. Parameter names appea
 | POST | /api/v1/privacy | Active membership or pending founder | PrivacyInput | 202 Receipt |
 | GET | /api/v1/privacy/{id} | Claimant only | — (id) | 200 PrivacyResult |
 | POST | /api/v1/qr | Active membership or pending founder | ReferenceRequest | 200 Receipt |
+| PUT | /api/v1/qr/{id} | Active membership or pending founder | Retarget (id) | 200 Receipt |
 | GET | /api/v1/qr/{id} | Active membership or pending founder | — (id) | 200 TargetInfo |
 | DELETE | /api/v1/qr/{id} | Active membership or pending founder | — (id) | 200 — |
 | GET | /api/v1/qr/{id}/image | Active membership or pending founder | — (id) | 200/206 stream |
