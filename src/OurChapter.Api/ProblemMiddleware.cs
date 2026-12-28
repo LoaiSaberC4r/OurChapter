@@ -82,7 +82,7 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
             }
             await Write(ctx, status, code, ex as FluentValidation.ValidationException);
         }
-        var actor = ctx.RequestServices.GetService<Actor>();
+        var actor = ctx.RequestServices?.GetService<Actor>();
         log.LogInformation("{Method} {Route} {Status} {Correlation} actor={Actor} tenant={Tenant} ms={DurationMs:F1}",
             ctx.Request.Method, RouteTemplate(ctx), ctx.Response.StatusCode, ctx.TraceIdentifier,
             Pseudonym(actor?.User), Pseudonym(actor?.Tenant), Stopwatch.GetElapsedTime(started).TotalMilliseconds);
@@ -90,7 +90,7 @@ public sealed class ProblemMiddleware(RequestDelegate next, ILogger<ProblemMiddl
     private void Failure(HttpContext ctx, Exception error)
     {
         var cause = error.GetBaseException();
-        var actor = ctx.RequestServices.GetService<Actor>();
+        var actor = ctx.RequestServices?.GetService<Actor>();
         log.LogError("Failure {ExceptionType} {Method} {Route} {Correlation} actor={Actor} tenant={Tenant} cause={Cause} source={Source} aborted={Aborted} started={Started} sql={SqlNumber}",
             error.GetType().Name, ctx.Request.Method, RouteTemplate(ctx), ctx.TraceIdentifier,
             Pseudonym(actor?.User), Pseudonym(actor?.Tenant),
