@@ -81,3 +81,41 @@ public sealed class HeavyWorkCoordinator(WorkerOptions options) : IDisposable
 
     public void Dispose() => gate.Dispose();
 }
+
+public static class PublicOriginPolicy
+{
+    public static bool RequireHttps(IConfiguration config) =>
+        config.GetValue("Hosting:RequireHttps", false);
+
+    public static bool TryValidate(IConfiguration config, out Uri? uri) =>
+        TryValidate(config["PublicOrigin"], RequireHttps(config), out uri);
+
+    public static bool TryValidate(string? value, bool requireHttps, out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+
+        var trimmed = value.Trim();
+        if (trimmed.Contains('@') || !Uri.TryCreate(trimmed, UriKind.Absolute, out var parsed))
+            return false;
+
+        var schemeAllowed = requireHttps
+            ? string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            : string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+              || string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+
+        if (!schemeAllowed ||
+            string.IsNullOrWhiteSpace(parsed.Host) ||
+            parsed.HostNameType == UriHostNameType.Unknown ||
+            !string.IsNullOrEmpty(parsed.UserInfo) ||
+            !string.IsNullOrEmpty(parsed.Query) ||
+            !string.IsNullOrEmpty(parsed.Fragment) ||
+            !string.Equals(parsed.AbsolutePath, "/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        uri = parsed;
+        return true;
+    }
+}

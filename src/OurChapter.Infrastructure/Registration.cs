@@ -43,7 +43,10 @@ public static class Registration
         services.AddScoped<Application.Books.IBookPageReader, BookPageReader>();
         services.AddScoped<Application.Journey.IJourneyReadModel, JourneyReadModel>();
         services.AddScoped<IStore>(sp => sp.GetRequiredService<OurChapterDbContext>());
+        services.AddOptions<DatabaseInitializationOptions>()
+            .Bind(config.GetSection(DatabaseInitializationOptions.SectionName));
         services.AddHostedService<DeploymentSecurity>();
+        if (!worker) services.AddHostedService<DatabaseInitializationHostedService>();
 
         var protection = services.AddDataProtection().SetApplicationName("OurChapter");
         if (config["Keys:Path"] is { Length: > 0 } path)

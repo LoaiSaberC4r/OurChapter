@@ -22,7 +22,7 @@ Get-DbContext -Context OurChapterDbContext
 Update-Database
 ```
 
-Use `Add-Migration NameOfChange` only when authoring an intentional schema change. Ordinary setup uses existing migrations. Press F5 with the `OurChapter.Api` launch profile. The API listens on HTTP 5188 and HTTPS 7188. Check `/health/live`, `/health/ready` and Development `/openapi/v1.json`. No migrations run automatically.
+Use `Add-Migration NameOfChange` only when authoring an intentional schema change. Ordinary setup uses existing migrations. Press F5 with the `OurChapter.Api` launch profile. The API listens on HTTP 5188 and HTTPS 7188 and opens `/swagger` in Development. Check `/health/live`, `/health/ready`, `/swagger`, and Development `/openapi/v1.json`. When `DatabaseInitialization:ApplyMigrationsOnStartup` is `true`, the API applies pending EF Core migrations on startup before background workers start; when `false` or omitted, migrations are skipped.
 
 The CLI equivalents from the solution root are
 
@@ -41,7 +41,7 @@ The default `Worker:Mode` is `Embedded`. The API schedules jobs, mail and housek
 
 Email defaults to off. For delivery set `EmailOutbox:Enabled` to `true` and fill in `Smtp:Host`, integer `Port`, `From`, `Security` (`StartTls` or `SslOnConnect`) and optional `User` and `Password`. Use a disposable sink for testing. `None` is allowed only on non-production loopback. Verification codes are never returned in HTTP or logs.
 
-Set `PublicOrigin` to the canonical HTTPS origin for QR links. Configure `Tools:FfmpegPath`, `Tools:FfprobePath` and `Tools:ChromiumPath` for media and rendering. FFmpeg and ffprobe default to PATH. Chromium requires a working sandbox. Upload validation does not provide antivirus coverage.
+Set `PublicOrigin` to the canonical HTTP or HTTPS origin for QR and invitation links (`HTTPS` is required when `Hosting:RequireHttps` is `true`). Configure `Tools:FfmpegPath`, `Tools:FfprobePath` and `Tools:ChromiumPath` for media and rendering. FFmpeg and ffprobe default to PATH. Chromium requires a working sandbox. Upload validation does not provide antivirus coverage.
 
 ### Optional Compose
 
@@ -87,7 +87,7 @@ Generate and review the [idempotent SQL script](../database/Schema.md) for the i
 
 ## Production startup safeguards
 
-Production hosts require absolute disjoint private paths outside `wwwroot`, an HTTPS public origin, encrypted SQL transport with a trusted certificate, SQL database encryption (`Database__AtRestEncryption=SqlTde` by default, or explicit `ProviderManaged` with `Database__ProviderManagedEncryptionConfirmed=true`), and Data Protection certificate protection (`Keys__CertificateThumbprint` or `Keys__CertificatePath` + `Keys__CertificatePassword`). When self-managed backups are configured (`Backup__Mode=SelfManagedSql`), supply an independent backup certificate. Verify encryption and permissions on the actual object, staging, exchange and key volumes before setting `Storage__EncryptedVolumes=true`. SMTP configuration with TLS is required when the outbox is enabled. See [MonsterASP.NET Premium Single deployment runbook](../deployment/monsterasp-premium-single.md).
+Production hosts require absolute disjoint private paths outside `wwwroot`, a valid `PublicOrigin` (`HTTPS` when `Hosting:RequireHttps=true`, or `HTTP`/`HTTPS` when `Hosting:RequireHttps=false`), and Data Protection certificate protection (`Keys__CertificateThumbprint` or `Keys__CertificatePath` + `Keys__CertificatePassword`). When self-managed backups are configured (`Backup__Mode=SelfManagedSql`), supply an independent backup certificate. SMTP configuration with TLS is required when the outbox is enabled. See [MonsterASP.NET Premium Single deployment runbook](../deployment/monsterasp-premium-single.md).
 
 ## Worker, recovery and maintenance
 

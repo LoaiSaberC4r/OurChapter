@@ -1,4 +1,5 @@
 using OurChapter.Application.Library;
+using OurChapter.Infrastructure.Options;
 namespace OurChapter.Infrastructure.Persistence;
 
 internal sealed class Atomic(OurChapterDbContext db, Actor actor, Access access) : IAtomic
@@ -23,8 +24,7 @@ internal sealed class Secrets(Tokens tokens, IConfiguration configuration) : ISe
 {
     public string InvitationLink(string token)
     {
-        var origin = configuration["PublicOrigin"];
-        Require(Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo.Length == 0, "origin.invalid", 503);
+        Require(PublicOriginPolicy.TryValidate(configuration, out var uri), "origin.invalid", 503);
         return uri!.GetLeftPart(UriPartial.Authority) + "/invite#token=" + token;
     }
     public string Issue() => Microsoft.IdentityModel.Tokens.Base64UrlEncoder.Encode(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
