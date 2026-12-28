@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +13,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using OurChapter.Application.Accounts;
 using OurChapter.Application.Library;
+using OurChapter.Application.Publishing;
+using OurChapter.Domain;
 using OurChapter.Infrastructure;
 using OurChapter.Infrastructure.Email;
 using OurChapter.Infrastructure.Options;
@@ -174,15 +177,14 @@ public sealed partial class Flows
                 ["ConnectionStrings:Database"] = app.Services.GetRequiredService<IConfiguration>().GetConnectionString("Database"),
                 ["Security:SigningKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48)),
                 ["Storage:Root"] = wwwrootStorage,
-                ["Storage:EncryptedVolumes"] = "true",
+                ["Storage:EncryptedVolumes"] = "false",
                 ["Keys:Path"] = keysDir,
                 ["Keys:CertificatePath"] = pfxPath,
                 ["Keys:CertificatePassword"] = pfxPassword,
-                ["PublicOrigin"] = "https://example.test",
+                ["PublicOrigin"] = "http://192.168.1.10",
+                ["Hosting:RequireHttps"] = "false",
                 ["Backup:Mode"] = "ProviderManaged",
-                ["EmailOutbox:Enabled"] = "false",
-                ["Database:AtRestEncryption"] = "ProviderManaged",
-                ["Database:ProviderManagedEncryptionConfirmed"] = "true"
+                ["EmailOutbox:Enabled"] = "false"
             };
 
             // Rejects private storage inside wwwroot
@@ -197,7 +199,7 @@ public sealed partial class Flows
                 Assert.Contains("wwwroot", ex.Message, StringComparison.OrdinalIgnoreCase);
             }
 
-            // Rejects unencrypted SQL transport even with valid PFX & no Scanner:Host
+            // Accepts Production startup without SQL TDE, ProviderManaged confirmation, SQL Encrypt=True, or EncryptedVolumes=true
             baseConfig["Storage:Root"] = goodStorage;
             using (var host = Host.CreateDefaultBuilder()
                 .UseEnvironment("Production")
@@ -206,13 +208,278 @@ public sealed partial class Flows
                 .ConfigureServices((ctx, s) => s.AddBackend(ctx.Configuration, worker: true))
                 .Build())
             {
+                await host.StartAsync(Ct);
+                await host.StopAsync(Ct);
+            }
+
+            // Rejects HTTP PublicOrigin when Hosting:RequireHttps=true
+            baseConfig["Hosting:RequireHttps"] = "true";
+            using (var host = Host.CreateDefaultBuilder()
+                .UseEnvironment("Production")
+                .UseContentRoot(contentRoot)
+                .ConfigureAppConfiguration(c => c.AddInMemoryCollection(baseConfig))
+                .ConfigureServices((ctx, s) => s.AddBackend(ctx.Configuration, worker: true))
+                .Build())
+            {
                 var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(Ct));
-                // Reached SQL transport check without requiring Scanner:Host or CertificateThumbprint!
-                Assert.Contains("SQL transport", ex.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("HTTPS", ex.Message, StringComparison.OrdinalIgnoreCase);
             }
         }
         finally
         {
+            scratch.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task AutomaticDatabaseMigrationsRespectConfigurationAndFailClosed()
+    {
+        var baseCs = app.Services.GetRequiredService<IConfiguration>().GetConnectionString("Database")!;
+        var disposableDb = "OC_AutoMig_" + Guid.NewGuid().ToString("N");
+        var disposableCs = new SqlConnectionStringBuilder(baseCs) { InitialCatalog = disposableDb }.ConnectionString;
+        var scratch = Directory.CreateTempSubdirectory("oc-mig-test-");
+        try
+        {
+            var pfxPath = Path.Combine(scratch.FullName, "dp.pfx");
+            const string pfxPassword = "TestPfxPassword!2026";
+            using (var rsa = RSA.Create(2048))
+            {
+                var req = new CertificateRequest("CN=OurChapter-Mig-Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+                await File.WriteAllBytesAsync(pfxPath, cert.Export(X509ContentType.Pfx, pfxPassword), Ct);
+            }
+
+            // Disabled: skips migration and does not create missing database
+            await using (var disabledHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseEnvironment("Production");
+                b.UseSetting("ConnectionStrings:Database", disposableCs);
+                b.UseSetting("DatabaseInitialization:ApplyMigrationsOnStartup", "false");
+                b.UseSetting("Keys:CertificatePath", pfxPath);
+                b.UseSetting("Keys:CertificatePassword", pfxPassword);
+                b.UseSetting("PublicOrigin", "http://localhost:5188");
+                b.UseSetting("Hosting:RequireHttps", "false");
+                b.UseSetting("Backup:Mode", "ProviderManaged");
+                b.UseSetting("Tools:ChromiumPath", "");
+                b.UseSetting("Rendering:Browser", "");
+            }))
+            {
+                using var client = disabledHost.CreateClient();
+                await using var scope = disabledHost.Services.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                Assert.False(await db.Database.CanConnectAsync(Ct));
+            }
+
+            // Enabled in Production: creates database and applies all pending migrations
+            string[] appliedFirst;
+            await using (var enabledHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseEnvironment("Production");
+                b.UseSetting("ConnectionStrings:Database", disposableCs);
+                b.UseSetting("DatabaseInitialization:ApplyMigrationsOnStartup", "true");
+                b.UseSetting("Keys:CertificatePath", pfxPath);
+                b.UseSetting("Keys:CertificatePassword", pfxPassword);
+                b.UseSetting("PublicOrigin", "http://localhost:5188");
+                b.UseSetting("Hosting:RequireHttps", "false");
+                b.UseSetting("Backup:Mode", "ProviderManaged");
+                b.UseSetting("Tools:ChromiumPath", "");
+                b.UseSetting("Rendering:Browser", "");
+            }))
+            {
+                using var client = enabledHost.CreateClient();
+                Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/ready", Ct)).StatusCode);
+                await using var scope = enabledHost.Services.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                Assert.True(await db.Database.CanConnectAsync(Ct));
+                Assert.Empty(await db.Database.GetPendingMigrationsAsync(Ct));
+                appliedFirst = (await db.Database.GetAppliedMigrationsAsync(Ct)).ToArray();
+                Assert.NotEmpty(appliedFirst);
+            }
+
+            // Restart with enabled migrations: safe idempotent no-op
+            await using (var restartHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseEnvironment("Production");
+                b.UseSetting("ConnectionStrings:Database", disposableCs);
+                b.UseSetting("DatabaseInitialization:ApplyMigrationsOnStartup", "true");
+                b.UseSetting("Keys:CertificatePath", pfxPath);
+                b.UseSetting("Keys:CertificatePassword", pfxPassword);
+                b.UseSetting("PublicOrigin", "http://localhost:5188");
+                b.UseSetting("Hosting:RequireHttps", "false");
+                b.UseSetting("Backup:Mode", "ProviderManaged");
+                b.UseSetting("Tools:ChromiumPath", "");
+                b.UseSetting("Rendering:Browser", "");
+            }))
+            {
+                using var client = restartHost.CreateClient();
+                Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/ready", Ct)).StatusCode);
+                await using var scope = restartHost.Services.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                Assert.Empty(await db.Database.GetPendingMigrationsAsync(Ct));
+                Assert.Equal(appliedFirst, (await db.Database.GetAppliedMigrationsAsync(Ct)).ToArray());
+            }
+
+            // Migration failure stops startup
+            const string unreachableCs = "Server=127.0.0.1,1;Database=OC_Unreachable;User Id=sa;Password=Invalid!123;Connect Timeout=1;Encrypt=False";
+            await using (var failingHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseEnvironment("Development");
+                b.UseSetting("ConnectionStrings:Database", unreachableCs);
+                b.UseSetting("DatabaseInitialization:ApplyMigrationsOnStartup", "true");
+            }))
+            {
+                Assert.ThrowsAny<Exception>(() => failingHost.CreateClient());
+            }
+        }
+        finally
+        {
+            try
+            {
+                await using var cleanupDb = new OurChapterDbContext(
+                    new DbContextOptionsBuilder<OurChapterDbContext>().UseSqlServer(disposableCs).Options);
+                await cleanupDb.Database.EnsureDeletedAsync(CancellationToken.None);
+            }
+            catch { }
+            scratch.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task HttpPublicOriginSupportsInternalQrAndInvitationsWhenHttpsIsOptional()
+    {
+        var qrId = Guid.NewGuid();
+        const string httpOrigin = "http://192.168.1.10";
+
+        await using (var httpHost = app.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Hosting:RequireHttps", "false");
+            b.UseSetting("PublicOrigin", httpOrigin);
+        }))
+        {
+            using var scope = httpHost.Services.CreateScope();
+            var encoder = scope.ServiceProvider.GetRequiredService<IQrEncoder>();
+            using var png = encoder.Encode(qrId, 6, null);
+            var header = new byte[8];
+            Assert.Equal(8, await png.ReadAsync(header, Ct));
+            Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, header);
+
+            var secrets = scope.ServiceProvider.GetRequiredService<ISecrets>();
+            Assert.Equal(httpOrigin + "/invite#token=abc123", secrets.InvitationLink("abc123"));
+        }
+
+        Assert.True(PublicOriginPolicy.TryValidate(httpOrigin, requireHttps: false, out _));
+        Assert.False(PublicOriginPolicy.TryValidate(httpOrigin, requireHttps: true, out _));
+        Assert.False(PublicOriginPolicy.TryValidate("http://user:pass@192.168.1.10", requireHttps: false, out _));
+        Assert.False(PublicOriginPolicy.TryValidate("javascript:alert(1)", requireHttps: false, out _));
+
+        // Direct encoder and invitation link reject HTTP when Hosting:RequireHttps=true
+        await using var httpsOnlyHost = app.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Hosting:RequireHttps", "true");
+            b.UseSetting("PublicOrigin", "https://example.test");
+        });
+        var strictConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Hosting:RequireHttps"] = "true",
+            ["PublicOrigin"] = httpOrigin
+        }).Build();
+        Assert.False(PublicOriginPolicy.TryValidate(strictConfig, out _));
+        using (var scope = httpsOnlyHost.Services.CreateScope())
+        {
+            var secrets = scope.ServiceProvider.GetRequiredService<ISecrets>();
+            Assert.Equal("https://example.test/invite#token=xyz", secrets.InvitationLink("xyz"));
+        }
+    }
+
+    [Fact]
+    public async Task SwaggerUiIsAvailableInDevelopmentAndUnavailableInProduction()
+    {
+        var webRoot = Directory.CreateTempSubdirectory("oc-swagger-root-");
+        var scratch = Directory.CreateTempSubdirectory("oc-swagger-dp-");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(webRoot.FullName, "index.html"), "<!doctype html><html><body>OurChapter SPA</body></html>", Ct);
+
+            // Development with default EnableSwaggerUI=true (and SPA enabled)
+            await using (var devHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseEnvironment("Development");
+                b.UseWebRoot(webRoot.FullName);
+                b.UseSetting("OpenApi:EnableSwaggerUI", "true");
+            }))
+            {
+                using var client = devHost.CreateClient(new() { AllowAutoRedirect = false });
+                var redirect = await client.GetAsync("/swagger", Ct);
+                Assert.Equal(HttpStatusCode.MovedPermanently, redirect.StatusCode);
+
+                var htmlRes = await client.GetAsync("/swagger/index.html", Ct);
+                Assert.Equal(HttpStatusCode.OK, htmlRes.StatusCode);
+                var html = await htmlRes.Content.ReadAsStringAsync(Ct);
+                Assert.Contains("OurChapter API Documentation", html, StringComparison.Ordinal);
+                Assert.DoesNotContain("OurChapter SPA", html, StringComparison.Ordinal);
+
+                var indexJsRes = await client.GetAsync("/swagger/index.js", Ct);
+                Assert.Equal(HttpStatusCode.OK, indexJsRes.StatusCode);
+                var indexJs = await indexJsRes.Content.ReadAsStringAsync(Ct);
+                Assert.Contains("/openapi/v1.json", indexJs, StringComparison.Ordinal);
+                Assert.Contains("\"tryItOutEnabled\":true", indexJs, StringComparison.Ordinal);
+                Assert.Contains("\"displayRequestDuration\":true", indexJs, StringComparison.Ordinal);
+                Assert.Contains("\"deepLinking\":true", indexJs, StringComparison.Ordinal);
+                Assert.Contains("\"docExpansion\":\"none\"", indexJs, StringComparison.Ordinal);
+
+                var cssRes = await client.GetAsync("/swagger/swagger-ui.css", Ct);
+                Assert.Equal(HttpStatusCode.OK, cssRes.StatusCode);
+                var jsRes = await client.GetAsync("/swagger/swagger-ui-bundle.js", Ct);
+                Assert.Equal(HttpStatusCode.OK, jsRes.StatusCode);
+                var openApiRes = await client.GetAsync("/openapi/v1.json", Ct);
+                Assert.Equal(HttpStatusCode.OK, openApiRes.StatusCode);
+            }
+
+            // Development with EnableSwaggerUI=false returns 404 (not SPA HTML)
+            await using (var devDisabledHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseEnvironment("Development");
+                b.UseWebRoot(webRoot.FullName);
+                b.UseSetting("OpenApi:EnableSwaggerUI", "false");
+            }))
+            {
+                using var client = devDisabledHost.CreateClient(new() { AllowAutoRedirect = false });
+                Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/swagger", Ct)).StatusCode);
+                Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/swagger/index.html", Ct)).StatusCode);
+            }
+
+            // Production with EnableSwaggerUI=true still returns 404 (not SPA HTML)
+            var pfxPath = Path.Combine(scratch.FullName, "dp.pfx");
+            const string pfxPassword = "TestPfxPassword!2026";
+            using (var rsa = RSA.Create(2048))
+            {
+                var req = new CertificateRequest("CN=OurChapter-Swagger-Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+                await File.WriteAllBytesAsync(pfxPath, cert.Export(X509ContentType.Pfx, pfxPassword), Ct);
+            }
+
+            await using var prodHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseEnvironment("Production");
+                b.UseWebRoot(webRoot.FullName);
+                b.UseSetting("OpenApi:EnableSwaggerUI", "true");
+                b.UseSetting("OpenApi:Enabled", "false");
+                b.UseSetting("Hosting:RequireHttps", "false");
+                b.UseSetting("Backup:Mode", "ProviderManaged");
+                b.UseSetting("Keys:CertificatePath", pfxPath);
+                b.UseSetting("Keys:CertificatePassword", pfxPassword);
+                b.UseSetting("Tools:ChromiumPath", "");
+                b.UseSetting("Rendering:Browser", "");
+            });
+            using var prodClient = prodHost.CreateClient(new() { AllowAutoRedirect = false });
+            Assert.Equal(HttpStatusCode.NotFound, (await prodClient.GetAsync("/swagger", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await prodClient.GetAsync("/swagger/index.html", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await prodClient.GetAsync("/swagger/swagger-ui.css", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await prodClient.GetAsync("/openapi/v1.json", Ct)).StatusCode);
+        }
+        finally
+        {
+            webRoot.Delete(true);
             scratch.Delete(true);
         }
     }

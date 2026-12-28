@@ -133,6 +133,16 @@ public sealed class ConfigurationTests : IDisposable
         var services = new ServiceCollection().AddBackend(config, worker);
         foreach (var name in new[] { "JobWorkerService", "EmailOutboxBackgroundService", "Housekeeping" })
             Assert.Equal(expected, services.Count(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType?.Name == name));
+
+        var hosted = services.Where(d => d.ServiceType == typeof(IHostedService))
+            .Select(d => d.ImplementationType?.Name).ToList();
+        Assert.Equal(worker ? 0 : 1, hosted.Count(n => n == "DatabaseInitializationHostedService"));
+        if (!worker && expected == 1)
+        {
+            Assert.True(hosted.IndexOf("DatabaseInitializationHostedService") < hosted.IndexOf("JobWorkerService"));
+            Assert.True(hosted.IndexOf("DatabaseInitializationHostedService") < hosted.IndexOf("EmailOutboxBackgroundService"));
+            Assert.True(hosted.IndexOf("DatabaseInitializationHostedService") < hosted.IndexOf("Housekeeping"));
+        }
     }
 
     public void Dispose()

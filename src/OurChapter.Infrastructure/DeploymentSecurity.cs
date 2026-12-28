@@ -1,23 +1,20 @@
 using System.Security.Cryptography.X509Certificates;
-using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 using OurChapter.Infrastructure.Email;
 using OurChapter.Infrastructure.Options;
 
 namespace OurChapter.Infrastructure;
 
-// Run before either process starts serving or consuming private work. SQL transport
-// encryption is always verified. Database encryption at rest defaults to live SQL TDE
-// verification unless the operator explicitly confirms ProviderManaged encryption.
-// Volume encryption belongs to the deployment and must be confirmed out of band.
+// Run before either process starts serving or consuming private work. Validates
+// private storage isolation, certificates, SMTP outbox settings, tool paths,
+// and PublicOrigin according to Hosting:RequireHttps without blocking initial
+// database creation or imposing database/volume encryption gates.
 internal sealed class DeploymentSecurity(
     IHostEnvironment environment,
     IConfiguration config,
-    MediaToolOptions tools,
-    ILogger<DeploymentSecurity> logger) : IHostedService
+    MediaToolOptions tools) : IHostedService
 {
-    public async Task StartAsync(CancellationToken ct)
+    public Task StartAsync(CancellationToken ct)
     {
         if (tools.ValidateOnStartup)
         {
@@ -32,6 +29,14 @@ internal sealed class DeploymentSecurity(
         {
             if (!ok) throw new InvalidOperationException(message);
         }
+
+        var requireHttps = PublicOriginPolicy.RequireHttps(config);
+        var publicOriginMessage = requireHttps
+            ? "Use an HTTPS public origin without credentials."
+            : "Use an HTTP or HTTPS public origin without credentials.";
+
+        if (!string.IsNullOrWhiteSpace(config["PublicOrigin"]))
+            Check(PublicOriginPolicy.TryValidate(config["PublicOrigin"], requireHttps, out _), publicOriginMessage);
 
         if (config.GetValue("EmailOutbox:Enabled", false))
         {
@@ -51,7 +56,7 @@ internal sealed class DeploymentSecurity(
             Check(!NormalizeDir(storage).StartsWith(web, StringComparison.OrdinalIgnoreCase) &&
                 !NormalizeDir(keys).StartsWith(web, StringComparison.OrdinalIgnoreCase), "Keep storage and keys outside wwwroot.");
         }
-        if (!environment.IsProduction()) return;
+        if (!environment.IsProduction()) return Task.CompletedTask;
 
         var storageRoot = Required("Storage:Root");
         var keysPath = Required("Keys:Path");
@@ -60,8 +65,6 @@ internal sealed class DeploymentSecurity(
         var appCertIdentity = ValidateCertificate(config, "Keys", require: true)!;
         if (config["Keys:CertificatePath"] is { Length: > 0 } keyCertPath)
             Check(Path.IsPathFullyQualified(keyCertPath), "Use an absolute private path for Keys:CertificatePath.");
-
-        Check(config.GetValue<bool>("Storage:EncryptedVolumes"), "Confirm encrypted private volumes before startup.");
 
         var providerManagedBackup = string.Equals(config["Backup:Mode"], "ProviderManaged", StringComparison.OrdinalIgnoreCase);
         if (!providerManagedBackup && (config["Backup:Root"] != null || config.GetValue("Backup:EveryHours", 0) != 0))
@@ -84,36 +87,13 @@ internal sealed class DeploymentSecurity(
             Check(!Path.GetFullPath(certFile).StartsWith(webRoot, StringComparison.OrdinalIgnoreCase),
                 "Certificate files must never reside inside wwwroot.");
 
-        Check(Uri.TryCreate(Required("PublicOrigin"), UriKind.Absolute, out var url) && url.Scheme == "https" && url.UserInfo == "",
-            "Use an HTTPS public origin without credentials.");
+        Check(PublicOriginPolicy.TryValidate(Required("PublicOrigin"), requireHttps, out _), publicOriginMessage);
 
         ValidateToolPath(tools.FfmpegPath, "Tools:FfmpegPath");
         ValidateToolPath(tools.FfprobePath, "Tools:FfprobePath");
         ValidateToolPath(tools.ResolveChromium(config), "Tools:ChromiumPath");
 
-        var cs = new SqlConnectionStringBuilder(Required("ConnectionStrings:Database"));
-        Check(!cs.TrustServerCertificate && cs.Encrypt != SqlConnectionEncryptOption.Optional,
-            "Require authenticated SQL transport encryption.");
-
-        await using var connection = new SqlConnection(cs.ConnectionString);
-        await connection.OpenAsync(ct);
-
-        var encryptionMode = config["Database:AtRestEncryption"] ?? "SqlTde";
-        if (string.Equals(encryptionMode, "ProviderManaged", StringComparison.OrdinalIgnoreCase))
-        {
-            Check(config.GetValue<bool>("Database:ProviderManagedEncryptionConfirmed"),
-                "Confirm Database:ProviderManagedEncryptionConfirmed=true when Database:AtRestEncryption=ProviderManaged.");
-            logger.LogWarning("Database:AtRestEncryption is set to ProviderManaged. SQL Server TDE was not verified via sys.databases.is_encrypted; database encryption at rest relies on the hosting provider.");
-        }
-        else if (string.Equals(encryptionMode, "SqlTde", StringComparison.OrdinalIgnoreCase))
-        {
-            await using var query = new SqlCommand("SELECT is_encrypted FROM sys.databases WHERE database_id = DB_ID()", connection);
-            Check(await query.ExecuteScalarAsync(ct) is true, "The application database must have encryption enabled.");
-        }
-        else
-        {
-            throw new InvalidOperationException("Unsupported Database:AtRestEncryption value. Use SqlTde or ProviderManaged.");
-        }
+        return Task.CompletedTask;
     }
 
     public Task StopAsync(CancellationToken ct) => Task.CompletedTask;

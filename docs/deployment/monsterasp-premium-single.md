@@ -54,7 +54,7 @@ Do not commit binaries to Git and do not run automatic downloads at production s
 
 ## 4. Database Migration
 
-Never run EF migrations automatically during web startup. Run the generated idempotent script (`migrate-ourchapter.sql`) via SSMS, `sqlcmd`, or MonsterASP.NET WebMSSQL against the hosted database:
+You can apply the generated idempotent script (`migrate-ourchapter.sql`) via SSMS, `sqlcmd`, or MonsterASP.NET WebMSSQL against the hosted database, or explicitly enable `"DatabaseInitialization": { "ApplyMigrationsOnStartup": true }` on the API host when automatic startup migrations are desired (defaults to `false` when omitted):
 
 ```powershell
 sqlcmd -S "<db-host>" -d "<db-name>" -U "<db-user>" -N -I -b -i ".\artifacts\migrate-ourchapter.sql"
@@ -82,9 +82,8 @@ The optional environment forms are
 - `Security__SigningKey` — random 48-byte Base64 JWT signing key
 - `Keys__CertificatePassword` — password for `private\certs\ourchapter-dp.pfx`
 - `Smtp__Host`, `Smtp__Port` (`587` StartTls or `465` SslOnConnect), `Smtp__From`, `Smtp__User`, `Smtp__Password`
-- `PublicOrigin` — exact `https://<domain>`
-- `Storage__EncryptedVolumes=true` — set ONLY after confirming encrypted storage on the provider
-- `Database__AtRestEncryption=ProviderManaged` and `Database__ProviderManagedEncryptionConfirmed=true` — set ONLY after confirming database encryption at rest with MonsterASP.NET (when SQL Server TDE `sys.databases.is_encrypted` is unavailable to shared SQL tenants)
+- `PublicOrigin` — exact `https://<domain>` (or `http://<host>` when `Hosting:RequireHttps=false`)
+- `Hosting__RequireHttps` — `true` to enforce HTTPS redirection, HSTS, and HTTPS `PublicOrigin` (defaults to `false`)
 
 ### Malware Scanning Removal Notice
 
@@ -104,7 +103,7 @@ Start with Embedded / LowResource and measure the provider's private byte and ag
 2. `GET https://<domain>/health/ready` -> `200 Healthy` (confirms SQL connectivity, zero pending migrations, writable private storage)
 3. `GET https://<domain>/` and `GET https://<domain>/app/media` -> `200 text/html` (`Cache-Control: no-store`)
 4. `GET https://<domain>/api/v1/does-not-exist` -> `404 application/problem+json` (not SPA HTML)
-5. `GET https://<domain>/openapi/v1.json` -> `404` in Production (`OpenApi:Enabled=false`)
+5. `GET https://<domain>/openapi/v1.json` and `GET https://<domain>/swagger` -> `404` in Production (`OpenApi:Enabled=false`; Swagger UI is Development-only)
 6. Complete one end-to-end test: register -> verify email via SMTP -> create space -> invite partner (`https://<domain>/invite#token=...`) -> upload photo & video -> verify playback & download -> verify Arabic/English PDF export.
 
 ## 8. Backup & Rollback Strategy (`Backup:Mode = ProviderManaged`)

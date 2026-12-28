@@ -126,6 +126,9 @@
 		<PackageVersion Include="Swashbuckle.AspNetCore"
 						Version="10.2.3" />
 
+		<PackageVersion Include="Swashbuckle.AspNetCore.SwaggerUI"
+						Version="10.2.3" />
+
 		<PackageVersion Include="Testcontainers.MsSql"
 						Version="4.17.0" />
 

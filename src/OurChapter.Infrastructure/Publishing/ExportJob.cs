@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using OurChapter.Application.Publishing;
 using OurChapter.Infrastructure.Media;
+using OurChapter.Infrastructure.Options;
 using QRCoder;
 using Publisher = OurChapter.Application.Publishing.Publishing;
 namespace OurChapter.Infrastructure.Publishing;
@@ -11,9 +12,8 @@ internal sealed class Encoder(IConfiguration config) : IQrEncoder
 {
     public Stream Encode(Guid id, int scale, string? color)
     {
-        var root = new Uri(config["PublicOrigin"] ?? throw new InvalidOperationException("Set PublicOrigin"));
-        Require(root.Scheme == "https" && root.UserInfo.Length == 0);
-        var address = new Uri(root, "/qr/" + id);
+        Require(PublicOriginPolicy.TryValidate(config, out var root), "origin.invalid", 503);
+        var address = new Uri(root!, "/qr/" + id);
         using var data = QRCodeGenerator.GenerateQrCode(address.AbsoluteUri, QRCodeGenerator.ECCLevel.Q);
         using var png = new PngByteQRCode(data);
         var bytes = png.GetGraphic(scale, Convert.FromHexString((color ?? "#000000")[1..]), new byte[] { 255, 255, 255 }, true);

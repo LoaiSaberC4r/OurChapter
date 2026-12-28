@@ -11,7 +11,9 @@ using OpenTelemetry.Trace;
 using OurChapter.Api;
 using OurChapter.Api.Configuration;
 using OurChapter.Infrastructure;
+using OurChapter.Infrastructure.Options;
 using OurChapter.Infrastructure.Persistence;
+using Swashbuckle.AspNetCore.SwaggerUI;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddExternalFile(args);
@@ -140,17 +142,19 @@ app.UseMiddleware<ProblemMiddleware>();
 var webRoot = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");
 var spaIndex = Path.Combine(webRoot, "index.html");
 var spaEnabled = builder.Configuration.GetValue("Spa:Enabled", true) && File.Exists(spaIndex);
+var swaggerUiEnabled = app.Environment.IsDevelopment() && builder.Configuration.GetValue("OpenApi:EnableSwaggerUI", true);
 
 app.UseStatusCodePages(c =>
 {
     var path = c.HttpContext.Request.Path;
-    if (!spaEnabled || path.StartsWithSegments("/api") || path.StartsWithSegments("/health") || path.StartsWithSegments("/openapi"))
+    if (!spaEnabled || path.StartsWithSegments("/api") || path.StartsWithSegments("/health") || path.StartsWithSegments("/openapi") || path.StartsWithSegments("/swagger"))
         return ProblemMiddleware.Write(c.HttpContext, c.HttpContext.Response.StatusCode, "http." + c.HttpContext.Response.StatusCode);
     return Task.CompletedTask;
 });
-if (!app.Environment.IsDevelopment())
+if (PublicOriginPolicy.RequireHttps(builder.Configuration))
 {
-    app.UseHsts();
+    if (!app.Environment.IsDevelopment())
+        app.UseHsts();
     app.UseHttpsRedirection();
 }
 const string SpaCsp =
@@ -191,6 +195,20 @@ if (spaEnabled)
                 ctx.Context.Response.Headers.TryAdd("Content-Security-Policy", SpaCsp);
             }
         }
+    });
+}
+if (swaggerUiEnabled)
+{
+    app.UseSwaggerUI(options =>
+    {
+        options.RoutePrefix = "swagger";
+        options.SwaggerEndpoint("/openapi/v1.json", "OurChapter API v1");
+        options.DocumentTitle = "OurChapter API Documentation";
+        options.EnableTryItOutByDefault();
+        options.EnableFilter();
+        options.DisplayRequestDuration();
+        options.EnableDeepLinking();
+        options.DocExpansion(DocExpansion.None);
     });
 }
 app.UseCors(CorsPolicyNames.Default);
@@ -279,6 +297,7 @@ if (spaEnabled)
             path.StartsWithSegments("/api") ||
             path.StartsWithSegments("/health") ||
             path.StartsWithSegments("/openapi") ||
+            path.StartsWithSegments("/swagger") ||
             Path.HasExtension(path.Value))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
