@@ -112,3 +112,9 @@ The unstaged tracked diff has 65 paths, 280 inserted lines and 2,865 removed lin
 - [ ] Resolve ownership, retention, final erasure, recovery, exceptional access, licensing, production operations and performance criteria before release.
 
 **Blocked** decisions are listed in the [requirements register](../business/Decisions.md). **Deferred** work includes production provisioning and frontend editing, which are outside the master task. The next implementation action is to expand successful TOTP and recovery code coverage and exercise concurrent session changes and privacy/purge races and validate authenticated SignalR reconnection. Then finish the incomplete modules above against the approved documents. A backend release should stay on hold.
+
+
+## Phase 05.1 · OC-MASTER-009 completion update
+
+- Branch `codex/oc-be-012-phase-05-1-studio-completion` (`f38d23d`) completed backend workstreams A–E and G incrementally on top of merged `master` (`da3e76a`, PR #9): sliding-window rate limiting with `Retry-After` and session-scoped `/api/v1/live` partition, V2 `ChapterId` scoped regeneration and cancelled-job filtering in `Generation.Pending`, cross-size `POST /api/v1/books/{id}/preview` and V1→V2 restore normalization, bounded `StorageVersion = 1` page storage (`books.BookPages` + `books.BookElementKeys` + migration `20261227175624_BoundedPagesAndReadingRooms`), SQL-backed `collaboration.ReadingRooms` restart recovery and ephemeral opt-in `ReadMedia` sync, and cross-book/revision/draft QR impact counts.
+- Verified Release build (`0` warnings/errors), zero pending EF migrations, upgrade/downgrade/idempotent catalog seed (`16/16`), Domain `21/21`, Application `8/8`, Architecture `9/9`, expanded SQL+Chromium Integration `26/26`, `scripts/inspect-print.py` `6/6`, and Docker SQL Server 2022 populated V2 backup + PITR restore `1/1`. See [OC-MASTER-009.md](OC-MASTER-009.md).
