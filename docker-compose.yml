@@ -1,20 +1,23 @@
 name: ourchapter
 x-backend: &backend
-  LocalDocker__SqlSaPassword: "${MSSQL_SA_PASSWORD:?Set the local SQL password}"
-  LocalDocker__Server: "sqlserver,1433"
-  LocalDocker__Database: "${LOCAL_SQL_DATABASE:-OurChapterDev}"
+  ConnectionStrings__Database:
+  Security__SigningKey:
   Storage__Root: /private
   Keys__Path: /keys
   DOTNET_ENVIRONMENT: Development
-  PublicOrigin: ${PUBLIC_ORIGIN:-https://localhost:7188}
+  PublicOrigin:
   Worker__Mode: "${WORKER_MODE:-Standalone}"
-  EmailOutbox__Enabled: "${EMAIL_ENABLED:-false}"
-  Smtp__Host: "${SMTP_HOST:-}"
-  Smtp__From: "${SMTP_FROM:-}"
-  Smtp__Port: "${SMTP_PORT:-587}"
-  Smtp__Security: "${SMTP_SECURITY:-StartTls}"
-  Smtp__User: "${SMTP_USER:-}"
-  Smtp__Password: "${SMTP_PASSWORD:-}"
+  EmailOutbox__Enabled:
+  Smtp__Host:
+  Smtp__From:
+  Smtp__Port:
+  Smtp__Security:
+  Smtp__User:
+  Smtp__Password:
+x-volumes: &volumes
+  - ./src/OurChapter.Api/appsettings.json:/app/appsettings.json:ro
+  - private:/private
+  - keys:/keys
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -29,15 +32,11 @@ services:
     build:
       context: .
       dockerfile: deploy/Api.Dockerfile
-    environment:
-      <<: *backend
-      Security__SigningKey: "${OC_SIGNING_KEY:?Set a random base64 key}"
+    environment: *backend
     depends_on: [sqlserver]
     ports:
       - "127.0.0.1:5188:8080"
-    volumes:
-      - private:/private
-      - keys:/keys
+    volumes: *volumes
   worker:
     build:
       context: .
@@ -45,11 +44,8 @@ services:
     depends_on: [sqlserver]
     security_opt:
       - seccomp=./deploy/playwright-seccomp.json
-    environment:
-      <<: *backend
-    volumes:
-      - private:/private
-      - keys:/keys
+    environment: *backend
+    volumes: *volumes
 volumes:
   sqlserver-data:
   private:

@@ -14,7 +14,6 @@ logs/
 .env
 .env.*
 appsettings.*.local.json
-appsettings.*.local.json.*.tmp
 appsettings.Production.json
 appsettings.*.private.json
 secrets.json

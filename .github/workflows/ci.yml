@@ -9,7 +9,6 @@ jobs:
     env:
       OC_TEST_COMPOSE_PROJECT: oc004check
       OC_BACKUP_CHECK: '1'
-      EMAIL_ENABLED: 'false'
       EmailOutbox__Enabled: 'false'
       COMPOSE_DISABLE_ENV_FILE: '1'
     steps:
@@ -28,7 +27,6 @@ jobs:
         with:
           python-version: '3.13'
       - run: dotnet tool restore
-      - run: pwsh -NoProfile -File tests/OurChapter.IntegrationTests/DevelopmentSetup.ps1
       - run: dotnet restore
       - run: dotnet build OurChapter.sln -c Release --no-restore
       - run: dotnet ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build -- --ConnectionStrings:Database "Server=offline.invalid;Database=ModelOnly;Integrated Security=True"
@@ -37,7 +35,6 @@ jobs:
         run: |
           docker pull mcr.microsoft.com/mssql/server:2022-latest
           export MSSQL_SA_PASSWORD="$(openssl rand -hex 24)Az1!"
-          export OC_SIGNING_KEY="$(openssl rand -base64 48)"
           docker compose -p "$OC_TEST_COMPOSE_PROJECT" config --quiet
           docker compose -p "$OC_TEST_COMPOSE_PROJECT" build api worker
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then docker builder prune --all --force; fi

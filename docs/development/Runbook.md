@@ -2,89 +2,65 @@
 
 ## Native hosts
 
-Open `OurChapter.sln` with .NET 10. The only private development file is `<backend root>/appsettings.Development.local.json` (for example `E:\OurChapter\appsettings.Development.local.json`). Keep it readable only by your account. Never put it under a project, build directory, or web root. The API, Worker and EF use it directly in Development. Native development needs SQL Server and no Docker daemon, environment setup, User Secrets initialization or second process.
+Open `OurChapter.sln` with the .NET 10 SDK. The API, Worker and EF Core share [src/OurChapter.Api/appsettings.json](../../src/OurChapter.Api/appsettings.json). Edit this one tracked file. The checked-in `appsettings.Development.json` is empty. No setup script, second settings file, Docker, User Secrets setup or shell variables are needed for native development.
 
-For a **new installation**, run `pwsh -NoProfile -File scripts/setup-development.ps1 -New` from the root with PowerShell 7.4+. It uses [the example](../../appsettings.Development.local.example.json), generates 48 random bytes in Base64 once and sets absolute paths under the user's local application data directory (`OurChapter/objects` and `OurChapter/keys`). Re-running cannot rotate the key. Keep any existing signing key (at least 32 decoded bytes), private objects, shared Data Protection key ring and SQL password. Preserve existing settings manually if you already use User Secrets. Startup never generates credentials.
+| Setting | Local value |
+|---|---|
+| `ConnectionStrings:Database` | An explicit server and catalog. For SQL Express with Windows authentication, the JSON string is `"Server=.\\SQLEXPRESS;Database=OurChapterDev;Integrated Security=True;Encrypt=Optional"`. Use optional encryption only on an isolated local machine. |
+| `Security:SigningKey` | Reuse the existing Base64 key. On a new installation generate at least 32 random bytes once. For example, use a password manager to generate 48 random bytes in Base64. Keep the same key across restarts. |
+| `Storage:Root` | Absolute private writable object directory, for example `"C:\\OurChapterData\\objects"`. |
+| `Keys:Path` | Separate private writable Data Protection key ring, for example `"C:\\OurChapterData\\keys"`. Preserve all existing keys. |
 
-Set `ConnectionStrings:Database` to the intended SQL Server and catalog. For example, this private JSON fragment uses Windows authentication with a local SQL Express instance.
+Keep storage and keys outside web roots and the repository. Do not commit your populated settings. Builds and publishes copy the file, including its values. Review staged changes and protect build output. Restart hosts after edits. The standard environment override syntax uses double underscores, for example `Worker__Mode`. Command-line settings have highest priority. The existing API User Secrets integration remains optional. Check for stale overrides if a process targets an unexpected server.
 
-```json
-{
-  "ConnectionStrings": {
-    "Database": "Server=.\\SQLEXPRESS;Database=OurChapterDev;Integrated Security=True;Encrypt=Optional"
-  }
-}
+### Visual Studio and EF Core
+
+Select `OurChapter.Api` as the startup project and `OurChapter.Infrastructure` as the Package Manager Console default project. The API project references the EF Core console tools. Check the selected server and database before applying changes.
+
+```powershell
+Get-DbContext -Context OurChapterDbContext
+Update-Database
 ```
 
-Use optional encryption only on an isolated local machine. Use trusted TLS in shared environments. Use absolute, private, writable directories for `Storage:Root` and `Keys:Path` in both processes. Set `PublicOrigin` to the canonical HTTPS origin used for QR links. Install ffprobe and ffmpeg on PATH or configure `Tools:FfmpegPath` and `Tools:FfprobePath`. Configure a sandbox-capable Chromium with `Tools:ChromiumPath` or `Rendering:Browser`. Malware scanning was removed previously. The remaining validation controls do not provide equivalent antivirus coverage.
+Use `Add-Migration NameOfChange` only when authoring an intentional schema change. Ordinary setup uses existing migrations. Press F5 with the `OurChapter.Api` launch profile. The API listens on HTTP 5188 and HTTPS 7188. Check `/health/live`, `/health/ready` and Development `/openapi/v1.json`. No migrations run automatically.
 
-### Precedence and startup
-
-From lowest to highest priority, the shared settings in `src/OurChapter.Api/appsettings.json` and environment JSON (`appsettings.Development.json` in Development) are followed by optional Development User Secrets (`OurChapter.Api`), the root Development-only private file, explicit external JSON, environment variables using double underscores, and command-line arguments. For example, `Worker__Mode` overrides JSON and `--Worker:Mode Disabled` overrides both. Keep secrets out of command arguments. Restart processes after changing private settings.
-
-`OURCHAPTER_CONFIG_FILE` selects the external path ahead of `Configuration:ExternalFile` (environment form `Configuration__ExternalFile`). Use an absolute path outside the site. Relative external paths resolve from the process working directory. Explicit missing files fail startup. Production uses its own content and output roots and the supplied external file. It never discovers the repository's Development file. Both EF and the runtime require an explicit server and catalog. There is no LocalDB fallback.
-
-Run these commands at the solution root. Verify the reported target before applying the existing migrations. EF does not use the launch profile, so explicitly select Development. Use `--configuration` for EF, where `-c` means context.
+The CLI equivalents from the solution root are
 
 ```powershell
 dotnet tool restore
 dotnet restore OurChapter.sln
 dotnet build OurChapter.sln -c Release --no-restore
-dotnet ef dbcontext info --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build -- --environment Development
-dotnet ef database update --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build -- --environment Development
-dotnet run --project src/OurChapter.Api --launch-profile OurChapter.Api -c Release --no-build
+dotnet ef dbcontext info --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build
+dotnet ef database update --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build
+dotnet run --project src/OurChapter.Api -c Release --no-build --launch-profile OurChapter.Api
 ```
 
-In Visual Studio select `OurChapter.Api` as the single startup project, choose profile `OurChapter.Api`, then press F5. The API project restores the EF Core Package Manager Console tools. Run the following from that solution.
+### Worker, delivery and media
 
-```powershell
-Get-DbContext -Context OurChapterDbContext -Project OurChapter.Infrastructure -StartupProject OurChapter.Api -Args '--environment Development'
-Update-Database -Project OurChapter.Infrastructure -StartupProject OurChapter.Api -Args '--environment Development'
-```
+The default `Worker:Mode` is `Embedded`. The API schedules jobs, mail and housekeeping. To use `Standalone`, change the shared value, restart the API and run `dotnet run --project src/OurChapter.Worker` in a second terminal. Only the Worker schedules work in this mode. `Disabled` turns off scheduling in both hosts. Use a single worker per database and keep the same storage and Data Protection keys across hosts.
 
-Check `http://localhost:5188/health/live`, `/health/ready` and `/openapi/v1.json`. The launch profile also binds HTTPS on 7188. Native Development defaults to `Worker:Mode=Embedded`. For `Standalone`, set that mode in the same file, restart the API and run `dotnet run --project src/OurChapter.Worker --launch-profile OurChapter.Worker -c Release --no-build`. Only that process then schedules jobs, mail and housekeeping. `Disabled` schedules none. Stop the old topology before changing modes or switching between native and container hosts.
+Email defaults to off. For delivery set `EmailOutbox:Enabled` to `true` and fill in `Smtp:Host`, integer `Port`, `From`, `Security` (`StartTls` or `SslOnConnect`) and optional `User` and `Password`. Use a disposable sink for testing. `None` is allowed only on non-production loopback. Verification codes are never returned in HTTP or logs.
 
-Email defaults to disabled. To enable delivery, set `EmailOutbox:Enabled` to JSON `true`, configure `Smtp:Host`, integer `Smtp:Port`, `Smtp:Security` (`StartTls` or `SslOnConnect`), `Smtp:From` and optional `Smtp:User` with `Smtp:Password`. Use only a disposable sink in tests. `None` is limited to non-production loopback. Codes are never returned over HTTP or logged.
-
-### Existing local installation
-
-If the original backend checkout contains a legacy `.env`, run the migration **in that checkout**. The one-time converter uses the Docker Compose v2 CLI parser with an inert input model. It needs no running services. The native hosts, EF, CI and launcher do not read this file.
-
-```powershell
-pwsh -NoProfile -File scripts/setup-development.ps1 -Migrate
-# Verify the target, health, sign-in, storage and worker with JSON alone in a fresh shell.
-# Only then run the verification and deletion pass.
-pwsh -NoProfile -File scripts/setup-development.ps1 -Migrate -RemoveSource
-```
-
-The converter merges atomically and keeps unrelated private JSON. The second pass requires the parsed values to match the saved JSON. It removes only the original backend file. Unknown or duplicate entries, unresolved interpolation, invalid values and conflicting private settings stop the operation. Resolve the reported keys privately and repeat. Rerun the health and sign-in checks in a new process after removal.
-
-| Legacy entry | Private JSON destination |
-|---|---|
-| `MSSQL_SA_PASSWORD` | `LocalDocker:SqlSaPassword` |
-| `OC_SIGNING_KEY` | `Security:SigningKey` |
-| `PUBLIC_ORIGIN` | `PublicOrigin` |
-| `EMAIL_ENABLED` | `EmailOutbox:Enabled` (boolean) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_SECURITY` | Corresponding `Smtp` properties (integer port) |
-| `WORKER_MODE` | `LocalDocker:Worker:Mode` for the Compose profile |
-| `ConnectionStrings__Database`, `Storage__Root`, `Keys__Path` | `ConnectionStrings:Database`, `Storage:Root`, `Keys:Path` |
+Set `PublicOrigin` to the canonical HTTPS origin for QR links. Configure `Tools:FfmpegPath`, `Tools:FfprobePath` and `Tools:ChromiumPath` for media and rendering. FFmpeg and ffprobe default to PATH. Chromium requires a working sandbox. Upload validation does not provide antivirus coverage.
 
 ### Optional Compose
 
-Use the existing `LocalDocker:SqlSaPassword` for an initialized SQL volume. Changing the file cannot change its password. For a fresh volume, choose a strong unique SQL password privately. The launcher passes values only to the child process, disables automatic dotenv discovery, and runs detached. Avoid expanded configuration and container environment output. Direct CI injection still works.
+Compose mounts the same API settings file read-only into both hosts and keeps it out of the image layers. Set `ConnectionStrings:Database` to a connection reachable from the containers or supply `ConnectionStrings__Database` as an override. The bundled SQL service uses `sqlserver,1433` inside Compose and `127.0.0.1,14333` from Windows. Use the same catalog and credentials at both endpoints. Preserve `OurChapterDev` and the existing SQL password when reusing a development volume. Native connections are never rewritten.
+
+Supply `MSSQL_SA_PASSWORD` to the SQL container through the invoking shell or CI. The application credentials still come from the configured connection string. The optional stack runs Standalone by default. `WORKER_MODE` selects the mode for both services. `Security__SigningKey`, `EmailOutbox__Enabled` and `Smtp__*` are optional overrides. Do not print expanded Compose settings.
 
 ```powershell
-./scripts/compose.ps1 config
-./scripts/compose.ps1 up -Services sqlserver
-# Wait for SQL login, check the EF target and apply migrations as above.
-./scripts/compose.ps1 up -Build
+$env:COMPOSE_DISABLE_ENV_FILE = '1'
+docker compose config --quiet
+docker compose up -d sqlserver
+# Wait for SQL login and run the EF commands above against the host endpoint.
+# Set the connection for the container endpoint before starting the stack.
+docker compose up -d --build api worker
 Invoke-RestMethod http://localhost:5188/health/ready
-./scripts/compose.ps1 down
+docker compose down
 ```
 
-For the local Compose database leave `ConnectionStrings:Database` empty or absent. The hosts build a SQL login using the single password and `OurChapterDev`, with `localhost,14333` from Windows and `sqlserver,1433` inside Compose. If Windows resolves localhost only over IPv6, set `LocalDocker:Server` to `127.0.0.1,14333` to match Docker's IPv4 loopback binding. `LocalDocker:Database` overrides the catalog for both. An explicit native connection always wins locally and is never rewritten or forwarded into the stack. Check it before running EF against a Compose database.
-
-Project `ourchapter` keeps `sqlserver-data`, `private` and `keys`. Both container hosts share `/private` and `/keys`. Preserve those volumes and ensure access to the matching objects and key ring when changing topology. Compose defaults to `LocalDocker:Worker:Mode=Standalone`. The launcher forwards this mode and mail settings to both hosts. Use `-Project` consistently for isolated checks and verify that ports 14333 and 5188 are available. Never reset volumes to fix an authentication failure.
+The `ourchapter` project keeps `sqlserver-data`, `private` and `keys`. Containers use `/private` and `/keys` on the shared volumes. Stop other hosts using the same database first and preserve the matching objects and key ring. Never reset a volume to fix a login failure.
 
 ## Chromium process isolation
 
@@ -154,10 +130,8 @@ $env:OC_OPENAPI = Join-Path $env:OC_REPORT_DIR 'openapi-v1.json'
 $env:OC_BACKUP_CHECK = '1'
 $env:COMPOSE_DISABLE_ENV_FILE = '1'
 $env:OC_TEST_COMPOSE_PROJECT = 'oc004check'
-$env:EMAIL_ENABLED = 'false'
 $env:EmailOutbox__Enabled = 'false'
 $env:MSSQL_SA_PASSWORD = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'Az1!'
-$env:OC_SIGNING_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
 python scripts/media-fixtures.py $env:OC_MEDIA_FIXTURES --large
 docker compose -p $env:OC_TEST_COMPOSE_PROJECT config --quiet
 docker compose -p $env:OC_TEST_COMPOSE_PROJECT build api worker

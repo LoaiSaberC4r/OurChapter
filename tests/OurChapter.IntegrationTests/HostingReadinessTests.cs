@@ -324,10 +324,10 @@ public sealed partial class Flows
         {
             await File.WriteAllTextAsync(Path.Combine(webRoot.FullName, "index.html"), "<!doctype html><html><body>OurChapter SPA</body></html>", Ct);
             await File.WriteAllTextAsync(Path.Combine(webRoot.FullName, "app-config.json"), """{"apiBase":"/api/v1"}""", Ct);
-            await File.WriteAllTextAsync(Path.Combine(webRoot.FullName, "appsettings.Development.local.json"), "{}", Ct);
+            await File.WriteAllTextAsync(Path.Combine(webRoot.FullName, "appsettings.json"), "{}", Ct);
             await using var spaHost = app.WithWebHostBuilder(b => b.UseWebRoot(webRoot.FullName));
             using var client = spaHost.CreateClient();
-            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/appsettings.Development.local.json", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/appsettings.json", Ct)).StatusCode);
 
             var rootRes = await client.GetAsync("/", Ct);
             Assert.Equal(HttpStatusCode.OK, rootRes.StatusCode);

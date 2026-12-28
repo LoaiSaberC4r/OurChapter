@@ -49,6 +49,9 @@ try {
         --self-contained false -p:DebugType=None -p:DebugSymbols=false `
         -o $publishDir
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed." }
+    if (!(Test-Path -LiteralPath (Join-Path $publishDir "appsettings.json") -PathType Leaf)) {
+        throw "Required appsettings.json is missing from the site root."
+    }
 
     Write-Host "3/5 Staging Angular SPA assets into wwwroot and copying IIS web.config..." -ForegroundColor Cyan
     $wwwroot = Join-Path $publishDir "wwwroot"

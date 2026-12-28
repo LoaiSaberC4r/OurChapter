@@ -1,8 +1,9 @@
-using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using OurChapter.Infrastructure;
+using OurChapter.Infrastructure.Persistence;
 
 namespace OurChapter.IntegrationTests;
 
@@ -19,7 +20,6 @@ public sealed class ConfigurationTests : IDisposable
     public ConfigurationTests()
     {
         Environment.SetEnvironmentVariable("OURCHAPTER_CONFIG_FILE", null);
-        File.WriteAllText(Path.Join(root.FullName, "OurChapter.sln"), "");
     }
 
     private string Json(string file, string json)
@@ -35,31 +35,27 @@ public sealed class ConfigurationTests : IDisposable
         {
             ContentRootPath = root.FullName, EnvironmentName = environment, Args = args, ApplicationName = "OurChapter.IntegrationTests"
         });
-        builder.AddBackendConfiguration();
+        builder.Configuration.AddExternalFile(args);
         return builder.Configuration;
     }
 
     [Fact]
-    public void PrivateFileIsDevelopmentOnlyAndHostOverridesWin()
+    public void AppsettingsIsSufficientAndExplicitOverridesWin()
     {
-        Json("appsettings.json", """{"OcTest":{"Shared":1,"Development":1}}""");
-        Json("appsettings.Development.json", """{"OcTest":{"Development":2,"Local":2}}""");
-        var local = Json("appsettings.Development.local.json", """{"OcTest":{"Local":3,"External":3}}""");
+        Json("appsettings.json", """{"OcTest":{"Shared":1,"External":2}}""");
+        using var standalone = Load("Development");
+        Assert.Equal("1", standalone["OcTest:Shared"]);
+        Assert.Equal("2", standalone["OcTest:External"]);
         var external = Json("private.json", """{"OcTest":{"External":4,"Env":4}}""");
         Environment.SetEnvironmentVariable("OcTest__Env", "5");
         using var dev = Load("Development", "--Configuration:ExternalFile", external);
         Assert.Equal("1", dev["OcTest:Shared"]);
-        Assert.Equal("2", dev["OcTest:Development"]);
-        Assert.Equal("3", dev["OcTest:Local"]);
         Assert.Equal("4", dev["OcTest:External"]);
         Assert.Equal("5", dev["OcTest:Env"]);
         Environment.SetEnvironmentVariable("OURCHAPTER_CONFIG_FILE", external);
         using var prod = Load("Production", "--OcTest:Env", "6");
-        Assert.Null(prod["OcTest:Local"]);
         Assert.Equal("4", prod["OcTest:External"]);
         Assert.Equal("6", prod["OcTest:Env"]);
-        Environment.SetEnvironmentVariable("OURCHAPTER_CONFIG_FILE", local);
-        Assert.Throws<InvalidOperationException>(() => Load("Production"));
     }
 
     [Fact]
@@ -67,25 +63,45 @@ public sealed class ConfigurationTests : IDisposable
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Load("Development", "--Configuration:ExternalFile", Path.Join(root.FullName, "missing.json")));
         Assert.Contains("does not exist", ex.Message);
-        Json("appsettings.Development.local.json", """{"key":"redaction-probe",oops}""");
-        ex = Assert.Throws<InvalidOperationException>(() => Load("Development"));
+        var file = Json("external.json", """{"key":"redaction-probe",oops}""");
+        ex = Assert.Throws<InvalidOperationException>(() => Load("Development", "--Configuration:ExternalFile", file));
         Assert.DoesNotContain("redaction-probe", ex.ToString());
     }
 
     [Fact]
-    public void OnlyDevelopmentDerivesAnEscapedLoginAndExplicitDatabaseWins()
+    public void WorkerAndDesignTimeReadApiSettingsFromTheSolutionAndProjectDirectories()
     {
-        const string native = @"Server=.\SQLEXPRESS;Database=Independent;Integrated Security=True";
-        Json("appsettings.Development.local.json", """{"LocalDocker":{"SqlSaPassword":" test;=\" $! "}}""");
-        using var derived = Load("Development");
-        var sql = new SqlConnectionStringBuilder(derived.GetConnectionString("Database"));
-        Assert.Equal("localhost,14333", sql.DataSource);
-        Assert.Equal("OurChapterDev", sql.InitialCatalog);
-        Assert.True(sql.Password == " test;=\" $! ");
-        using var configured = Load("Development", "--ConnectionStrings:Database", native);
-        Assert.Equal(native, configured.GetConnectionString("Database"));
-        using var production = Load("Production", "--LocalDocker:SqlSaPassword", "unused");
-        Assert.Null(production.GetConnectionString("Database"));
+        var original = Directory.GetCurrentDirectory();
+        var connection = Environment.GetEnvironmentVariable("ConnectionStrings__Database");
+        try
+        {
+            Environment.SetEnvironmentVariable("ConnectionStrings__Database", null);
+            File.WriteAllText(Path.Join(root.FullName, "OurChapter.sln"), "");
+            var api = root.CreateSubdirectory("src/OurChapter.Api");
+            var worker = root.CreateSubdirectory("src/OurChapter.Worker");
+            var infrastructure = root.CreateSubdirectory("src/OurChapter.Infrastructure");
+            foreach (var project in new[] { api, worker, infrastructure })
+                File.WriteAllText(Path.Join(project.FullName, project.Name + ".csproj"), "");
+            const string database = "Server=offline.invalid;Database=Shared;Integrated Security=True";
+            File.WriteAllText(Path.Join(api.FullName, "appsettings.json"),
+                $$"""{"ConnectionStrings": { "Database": "{{database}}" } }""");
+
+            foreach (var directory in new[] { root, api, worker, infrastructure })
+            {
+                Directory.SetCurrentDirectory(directory.FullName);
+                using var settings = BackendConfiguration.CreateHostBuilder([]).Configuration;
+                Assert.True(settings.GetConnectionString("Database") == database);
+                using var context = new DesignFactory().CreateDbContext([]);
+                var sql = context.Database.GetDbConnection();
+                Assert.Equal("offline.invalid", sql.DataSource);
+                Assert.Equal("Shared", sql.Database);
+            }
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(original);
+            Environment.SetEnvironmentVariable("ConnectionStrings__Database", connection);
+        }
     }
 
     [Theory]

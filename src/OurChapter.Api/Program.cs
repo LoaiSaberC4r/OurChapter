@@ -14,7 +14,7 @@ using OurChapter.Infrastructure;
 using OurChapter.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.AddBackendConfiguration();
+builder.Configuration.AddExternalFile(args);
 builder.WebHost.ConfigureKestrel(o =>
 {
     o.AddServerHeader = false;

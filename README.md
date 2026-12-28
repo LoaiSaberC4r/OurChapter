@@ -4,27 +4,14 @@ OurChapter is a private memory library and book studio for two partners. This re
 
 ## Start locally
 
-Use the .NET 10 SDK, PowerShell 7.4+ for setup and a development SQL Server. From the backend root, restore tools and packages. On a **fresh installation only**, create your private file once.
+1. Open `OurChapter.sln` in Visual Studio with the .NET 10 SDK. Select `OurChapter.Api` as the startup project.
+2. Edit [src/OurChapter.Api/appsettings.json](src/OurChapter.Api/appsettings.json). Set `ConnectionStrings:Database` to your development SQL Server and catalog. Fill in `Security:SigningKey` with a stable Base64 key of at least 32 random bytes and set `Storage:Root` and `Keys:Path` to absolute, writable private directories.
+3. In Package Manager Console, select `OurChapter.Infrastructure` as the default project. Check the target with `Get-DbContext -Context OurChapterDbContext`, then run `Update-Database`.
+4. Press F5 using the `OurChapter.Api` profile. The embedded worker runs inside the API. Check [readiness](http://localhost:5188/health/ready) and [OpenAPI](http://localhost:5188/openapi/v1.json).
 
-```powershell
-dotnet tool restore
-dotnet restore OurChapter.sln
-pwsh -NoProfile -File scripts/setup-development.ps1 -New
-```
+Keep your configured values out of commits. The file is tracked and copied to build and publish output. Review it before sharing any artifact. Reuse existing keys and private storage. The [runbook](docs/development/Runbook.md#native-hosts) includes a SQL Express example, CLI equivalents, standalone mode, optional Compose and SMTP.
 
-Set `ConnectionStrings:Database` in **`appsettings.Development.local.json` next to `OurChapter.sln`**. The setup script generates a persistent signing key and private paths. See the [sanitized example](appsettings.Development.local.example.json) and [runbook](docs/development/Runbook.md#native-hosts) for SQL Express, migration from a previous installation, optional Compose, mail and worker modes. Reuse existing credentials, storage and keys.
-
-```powershell
-dotnet build OurChapter.sln -c Release --no-restore
-dotnet ef dbcontext info --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build -- --environment Development
-# Check the server and catalog before updating your development database.
-dotnet ef database update --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build -- --environment Development
-dotnet run --project src/OurChapter.Api -c Release --no-build --launch-profile OurChapter.Api
-```
-
-For Visual Studio F5, select only `OurChapter.Api` as the startup project and use its project profile. The API runs the embedded worker by default. Check [readiness](http://localhost:5188/health/ready) and [Development OpenAPI](http://localhost:5188/openapi/v1.json). No host applies migrations on startup.
-
-Email delivery defaults to off. Configure a safe SMTP sink to verify a disposable account. An operator must grant a verified account the `catalog.manage` permission and publish an approved category before space creation. See the [backend candidate report](docs/development/OC-MASTER-004.md), [full verification runbook](docs/development/Runbook.md#full-backend-verification) and [integration guide](docs/api/Frontend-Integration.md).
+Email delivery defaults to off. Use a local SMTP sink to verify disposable accounts. An operator must grant a verified account the `catalog.manage` permission and publish an approved category before space creation. No host applies migrations on startup.
 
 ## Project map
 

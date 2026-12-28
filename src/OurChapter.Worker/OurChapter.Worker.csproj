@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
-    <None Include="../OurChapter.Api/appsettings.json;../OurChapter.Api/appsettings.Development.json"
-          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../OurChapter.Api/appsettings.json" Condition="Exists('../OurChapter.Api/appsettings.json')"
+          Link="appsettings.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../OurChapter.Application/OurChapter.Application.csproj" />
     <ProjectReference Include="../OurChapter.Infrastructure/OurChapter.Infrastructure.csproj" />
 
