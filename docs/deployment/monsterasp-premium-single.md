@@ -38,7 +38,7 @@ $pw = Read-Host -AsSecureString "Enter strong PFX password"
 Export-PfxCertificate -Cert $cert -FilePath ".\ourchapter-dp.pfx" -Password $pw
 ```
 
-Upload `ourchapter-dp.pfx` to `private\certs\` and supply its password through environment variable `Keys__CertificatePassword`. Retain previous certificates in `Keys:AdditionalCertificates` during key rotation.
+Upload `ourchapter-dp.pfx` to `private\certs\` and set its password in the Keys section of appsettings.json or through the environment override `Keys__CertificatePassword`. Retain previous certificates in `Keys:AdditionalCertificates` during key rotation.
 
 ## 3. Required External Tool Binaries (Windows x64)
 
@@ -57,7 +57,7 @@ Do not commit binaries to Git and do not run automatic downloads at production s
 Never run EF migrations automatically during web startup. Run the generated idempotent script (`migrate-ourchapter.sql`) via SSMS, `sqlcmd`, or MonsterASP.NET WebMSSQL against the hosted database:
 
 ```powershell
-sqlcmd -S "<db-host>" -d "<db-name>" -U "<db-user>" -P "<db-password>" -N -I -b -i ".\artifacts\migrate-ourchapter.sql"
+sqlcmd -S "<db-host>" -d "<db-name>" -U "<db-user>" -N -I -b -i ".\artifacts\migrate-ourchapter.sql"
 ```
 
 ## 5. Build and Publish the Combined Artifact
@@ -68,11 +68,15 @@ From the backend repository root:
 .\scripts\publish-monsterasp.ps1 -FrontendPath "..\OurChapter-Frontend"
 ```
 
-This builds the Angular production bundle (`npm run build:prod`), publishes `OurChapter.Api` for `win-x64`, copies Angular files into `wwwroot/`, installs `deploy/monsterasp/web.config`, generates `artifacts/migrate-ourchapter.sql`, and verifies no secrets or dev markers are bundled.
+With a prebuilt production bundle, pass `-SkipFrontendBuild` to reuse `dist/frontend/browser`. The publish script generates an idempotent SQL script offline and checks the IIS configuration, required settings file and web assets. It copies the current `src/OurChapter.Api/appsettings.json` to the site root. Treat the artifact as private. Review all values before publishing and never put settings in `wwwroot`.
 
-## 6. Secret & Environment Configuration
+## 6. Hosted configuration
 
-Start from `deploy/monsterasp/appsettings.MonsterAsp.template.json` (never commit secrets). Store production settings in a private JSON file outside the IIS site root (for example `h:\root\home\<ACCOUNT>\private\config\appsettings.Production.json`) and set `OURCHAPTER_CONFIG_FILE` in the hosting environment (or `<environmentVariables>`), then supply or override secrets via hosting environment variables (which always take highest precedence). Do not place `backups` in IIS `<hiddenSegments>`, because `/api/v1/admin/backups` is a legitimate API route; private storage, keys, and backup files must stay outside the site root.
+Use the published `appsettings.json` directly. [The sanitized MonsterASP.NET template](../../deploy/monsterasp/appsettings.MonsterAsp.template.json) shows the production settings. Apply the hosted values to the site root file, including the domain in `AllowedHosts`, `PublicOrigin` and `Cors:AllowedOrigins`. Set `Worker:Mode=Embedded` for one IIS host. Preserve the signing key, Data Protection keys and private storage across releases. Never commit actual credentials.
+
+For an existing installation that keeps an override outside the site, `OURCHAPTER_CONFIG_FILE` can still point to `h:\root\home\<ACCOUNT>\private\config\appsettings.Production.json`. Alternatively use `Configuration:ExternalFile`. An explicitly configured path must exist. Environment variables override JSON and CLI options have highest priority. Keep `backups` accessible as an API route and all backup files outside the site.
+
+The optional environment forms are
 
 - `ConnectionStrings__Database` — hosted SQL Server connection string with `Encrypt=True;TrustServerCertificate=False;Max Pool Size=25`
 - `Security__SigningKey` — random 48-byte Base64 JWT signing key
@@ -88,7 +92,7 @@ ClamAV has been removed completely from runtime and development infrastructure. 
 
 ## 6.1 Release and capacity gates
 
-Use a new empty staging directory for each invocation of `scripts/publish-monsterasp.ps1`. Keep its sibling SQL script outside the site. Verify backups and apply that idempotent script before switching binaries. Never place private configuration or diagnostic samples in the site. Environment variables override the external JSON, which overrides bundled defaults. Ensure the external settings, persistent Data Protection certificate and private key ring survive an app pool restart.
+Use a new empty staging directory for each invocation of `scripts/publish-monsterasp.ps1`. Keep its sibling SQL script outside the site. Verify backups and apply that idempotent script before switching binaries. Never place private configuration or diagnostic samples in the site. Environment variables override optional external JSON and the site root settings. Ensure the configured values, persistent Data Protection certificate and private key ring survive an app pool restart.
 
 Use the SQL endpoint name covered by the certificate SAN and a chain trusted by the worker. Verify the encrypted connection from the intended worker identity before enabling traffic. A chain rejection on developer SQL Express blocks a local Production startup. The Data Protection certificate cannot establish database trust. Require explicit evidence of private volume and database encryption. Never copy simulated fixture flags to a host.
 

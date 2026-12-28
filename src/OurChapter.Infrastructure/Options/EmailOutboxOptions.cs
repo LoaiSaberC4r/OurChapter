@@ -4,7 +4,7 @@ public sealed class EmailOutboxOptions
 {
     public const string SectionName = "EmailOutbox";
 
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; }
     public int PollingIntervalSeconds { get; set; } = 15;
     public int BatchSize { get; set; } = 20;
     public int MaxAttempts { get; set; } = 5;

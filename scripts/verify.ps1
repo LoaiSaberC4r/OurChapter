@@ -10,7 +10,7 @@ try {
     Invoke-DotnetChecked tool restore
     Invoke-DotnetChecked restore
     Invoke-DotnetChecked build --configuration Release --no-restore
-    Invoke-DotnetChecked tool run dotnet-ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build
+    Invoke-DotnetChecked ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build '--' --ConnectionStrings:Database "Server=offline.invalid;Database=ModelOnly;Integrated Security=True"
     if ($IncludeSqlServerIntegration) {
         Invoke-DotnetChecked test --configuration Release --no-build
     } else {

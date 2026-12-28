@@ -18,7 +18,7 @@ if (-not [string]::IsNullOrWhiteSpace($NodeBinDir)) {
     $env:PATH = "$((Resolve-Path $NodeBinDir).Path);$env:PATH"
 }
 
-Write-Host "1/5 Building Angular production frontend..." -ForegroundColor Cyan
+Write-Host "1/5 Preparing Angular production frontend..." -ForegroundColor Cyan
 if (-not $SkipFrontendBuild) {
     Push-Location $frontendRoot
     try {
@@ -30,6 +30,9 @@ $browserOut = Join-Path $frontendRoot "dist/frontend/browser"
 if (-not (Test-Path (Join-Path $browserOut "index.html"))) {
     throw "Expected compiled Angular browser output at $browserOut"
 }
+if (Get-ChildItem -LiteralPath $browserOut -Recurse -File -Force | Where-Object {
+    $_.Name -match '^\.env($|\.)|^secrets\.json$|^appsettings.*\.json'
+}) { throw 'Private configuration files must never be staged under wwwroot.' }
 
 Write-Host "2/5 Publishing OurChapter.Api (framework-dependent .NET 10 for Windows IIS)..." -ForegroundColor Cyan
 if (Test-Path -LiteralPath $publishDir) {
@@ -46,6 +49,9 @@ try {
         --self-contained false -p:DebugType=None -p:DebugSymbols=false `
         -o $publishDir
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed." }
+    if (!(Test-Path -LiteralPath (Join-Path $publishDir "appsettings.json") -PathType Leaf)) {
+        throw "Required appsettings.json is missing from the site root."
+    }
 
     Write-Host "3/5 Staging Angular SPA assets into wwwroot and copying IIS web.config..." -ForegroundColor Cyan
     $wwwroot = Join-Path $publishDir "wwwroot"
@@ -61,11 +67,11 @@ try {
 
     Write-Host "4/5 Generating idempotent EF Core SQL migration script..." -ForegroundColor Cyan
     $sqlOut = Join-Path (Split-Path -Parent $publishDir) "migrate-ourchapter.sql"
-    dotnet tool run dotnet-ef migrations script --idempotent `
+    dotnet ef migrations script --idempotent `
         --project src/OurChapter.Infrastructure `
         --startup-project src/OurChapter.Api `
         --configuration Release `
-        -o $sqlOut
+        -o $sqlOut -- --environment Production --ConnectionStrings:Database "Server=offline.invalid;Database=ScriptOnly;Integrated Security=True"
     if ($LASTEXITCODE -ne 0) { throw "EF migration script generation failed." }
 
     Write-Host "5/5 Verifying combined artifact hygiene and IIS web.config..." -ForegroundColor Cyan
@@ -75,14 +81,15 @@ try {
     }
     $appConfig = Get-Content -LiteralPath (Join-Path $wwwroot "app-config.json") -Raw | ConvertFrom-Json
     if ($appConfig.apiBase -ne "/api/v1") {
-        throw "Expected same-origin apiBase '/api/v1' in wwwroot/app-config.json, got '$($appConfig.apiBase)'."
+        throw "Expected same-origin apiBase '/api/v1' in wwwroot/app-config.json."
     }
     foreach ($forbidden in @(".env", "appsettings.Production.json", "appsettings.Development.json")) {
         if (Test-Path (Join-Path $publishDir $forbidden)) {
             throw "Forbidden file $forbidden must not be present in publish output."
         }
     }
-    $testArtifacts = Get-ChildItem -Path $publishDir -Recurse -File | Where-Object {
+    $testArtifacts = Get-ChildItem -Path $publishDir -Recurse -File -Force | Where-Object {
+        $_.Name -match '^appsettings\..*\.(local|private)\.json' -or
         $_.Name -match '\.(map|pdb|dmp|nettrace|gcdump|har|trx|log|pfx|pem|key|sql|bak|tmp|render|original|pdf|heic|mp4|wav)$|^\.env($|\.)|^secrets\.json$|^appsettings\.(Development|Production)' -or (
             $_.FullName -notlike "*\.playwright\*" -and $_.Name -match 'Tests\.dll$|xunit|\.spec\.'
         )

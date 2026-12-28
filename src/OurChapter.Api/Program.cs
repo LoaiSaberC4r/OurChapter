@@ -14,16 +14,7 @@ using OurChapter.Infrastructure;
 using OurChapter.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
-var externalConfigPath = Environment.GetEnvironmentVariable("OURCHAPTER_CONFIG_FILE")
-    ?? builder.Configuration["Configuration:ExternalFile"];
-if (!string.IsNullOrWhiteSpace(externalConfigPath))
-{
-    var resolvedExternal = Path.GetFullPath(externalConfigPath.Trim());
-    if (!File.Exists(resolvedExternal))
-        throw new InvalidOperationException("Configured external configuration file does not exist.");
-    builder.Configuration.AddJsonFile(resolvedExternal, optional: false, reloadOnChange: false);
-    builder.Configuration.AddEnvironmentVariables();
-}
+builder.Configuration.AddExternalFile(args);
 builder.WebHost.ConfigureKestrel(o =>
 {
     o.AddServerHeader = false;
@@ -166,6 +157,19 @@ const string SpaCsp =
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 if (spaEnabled)
 {
+    // Physical files can still be served during development even when excluded from publish.
+    app.Use(async (context, next) =>
+    {
+        var file = Path.GetFileName(context.Request.Path.Value);
+        if (file != null && (file.StartsWith(".env", StringComparison.OrdinalIgnoreCase) ||
+            file.Equals("secrets.json", StringComparison.OrdinalIgnoreCase) ||
+            (file.StartsWith("appsettings", StringComparison.OrdinalIgnoreCase) && file.Contains(".json", StringComparison.OrdinalIgnoreCase))))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        await next();
+    });
     app.UseStaticFiles(new StaticFileOptions
     {
         OnPrepareResponse = ctx =>

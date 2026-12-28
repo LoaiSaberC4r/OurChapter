@@ -9,8 +9,8 @@ jobs:
     env:
       OC_TEST_COMPOSE_PROJECT: oc004check
       OC_BACKUP_CHECK: '1'
-      EMAIL_ENABLED: 'false'
       EmailOutbox__Enabled: 'false'
+      COMPOSE_DISABLE_ENV_FILE: '1'
     steps:
       - name: Reserve space for SQL Server, backup restores and media
         if: runner.environment == 'github-hosted'
@@ -29,13 +29,12 @@ jobs:
       - run: dotnet tool restore
       - run: dotnet restore
       - run: dotnet build OurChapter.sln -c Release --no-restore
-      - run: dotnet tool run dotnet-ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build
+      - run: dotnet ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build -- --ConnectionStrings:Database "Server=offline.invalid;Database=ModelOnly;Integrated Security=True"
       - run: dotnet list OurChapter.sln package --vulnerable --include-transitive --no-restore
       - name: Build the disposable API and worker hosts
         run: |
           docker pull mcr.microsoft.com/mssql/server:2022-latest
           export MSSQL_SA_PASSWORD="$(openssl rand -hex 24)Az1!"
-          export OC_SIGNING_KEY="$(openssl rand -base64 48)"
           docker compose -p "$OC_TEST_COMPOSE_PROJECT" config --quiet
           docker compose -p "$OC_TEST_COMPOSE_PROJECT" build api worker
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then docker builder prune --all --force; fi

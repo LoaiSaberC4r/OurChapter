@@ -36,11 +36,11 @@ TenantPhotos narrows the asset kind to 20 characters. The known values are photo
 
 Unique normalized email, member user key, checked slots 1 and 2, filtered pending invitations, unique refresh digests, memory join keys, favorite uniqueness, revision and operation keys, approvals and job identity are enforced in SQL. The aggregate ensures that a memory has at least one category and exactly one primary from its associated photos. These cross-row cardinalities require the application write path. Shared content has no database cascade delete.
 
-Generate a reviewable script before applying an upgrade. No production startup migration behavior is enabled.
+Generate a reviewable script before applying an upgrade. EF reads the [API settings](../development/Runbook.md#native-hosts) directly. No production startup migration behavior is enabled.
 
 ```powershell
-dotnet tool run dotnet-ef migrations list --project src/OurChapter.Infrastructure --configuration Release --no-build --no-connect
-dotnet tool run dotnet-ef migrations script --idempotent --project src/OurChapter.Infrastructure --configuration Release --no-build --output "$env:TEMP/ourchapter.sql"
+dotnet ef migrations list --project src/OurChapter.Infrastructure --configuration Release --no-build --no-connect
+dotnet ef migrations script --idempotent --project src/OurChapter.Infrastructure --configuration Release --no-build --output "$env:TEMP/ourchapter.sql"
 ```
 
 Run database update only for a deliberately selected development database. Keep deployment migration privileges separate from the runtime account. Follow the security restore procedure before reconnecting a restored database.

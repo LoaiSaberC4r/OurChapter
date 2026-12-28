@@ -3,6 +3,13 @@
 **/bin
 **/obj
 .env*
+**/.env*
+**/appsettings.*.local.json*
+**/appsettings.*.private.json
+**/appsettings.Production.json
+**/secrets.json
+# Compose mounts the edited settings at runtime. Keep credentials out of image layers.
+src/OurChapter.Api/appsettings.json
 logs
 TestResults
 src/BuildingBlock

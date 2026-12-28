@@ -4,27 +4,14 @@ OurChapter is a private memory library and book studio for two partners. This re
 
 ## Start locally
 
-See the [backend candidate report](docs/development/OC-MASTER-004.md), [full verification runbook](docs/development/Runbook.md#full-backend-verification) and [integration guide](docs/api/Frontend-Integration.md).
+1. Open `OurChapter.sln` in Visual Studio with the .NET 10 SDK. Select `OurChapter.Api` as the startup project.
+2. Edit [src/OurChapter.Api/appsettings.json](src/OurChapter.Api/appsettings.json). Set `ConnectionStrings:Database` to your development SQL Server and catalog. Fill in `Security:SigningKey` with a stable Base64 key of at least 32 random bytes and set `Storage:Root` and `Keys:Path` to absolute, writable private directories.
+3. In Package Manager Console, select `OurChapter.Infrastructure` as the default project. Check the target with `Get-DbContext -Context OurChapterDbContext`, then run `Update-Database`.
+4. Press F5 using the `OurChapter.Api` profile. The embedded worker runs inside the API. Check [readiness](http://localhost:5188/health/ready) and [OpenAPI](http://localhost:5188/openapi/v1.json).
 
-Use a .NET 10 SDK, SQL Server, Docker with Linux containers, and PowerShell 7. The SDK and EF CLI are pinned in global.json and dotnet-tools.json. From the root, run the following in a fresh shell for a disposable local database.
+Keep your configured values out of commits. The file is tracked and copied to build and publish output. Review it before sharing any artifact. Reuse existing keys and private storage. The [runbook](docs/development/Runbook.md#native-hosts) includes a SQL Express example, CLI equivalents, standalone mode, optional Compose and SMTP.
 
-```powershell
-dotnet tool restore
-dotnet restore
-dotnet build -c Release --no-restore
-$env:MSSQL_SA_PASSWORD = [guid]::NewGuid().ToString("N") + 'zA3!'
-$env:OC_SIGNING_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
-docker compose up -d sqlserver
-$env:ConnectionStrings__Database = "Server=localhost,14333;Database=OurChapterDev;User Id=sa;Password=$env:MSSQL_SA_PASSWORD;Encrypt=Optional"
-# Wait for SQL Server to accept connections before applying migrations.
-dotnet tool run dotnet-ef database update --project src/OurChapter.Infrastructure --configuration Release --no-build
-docker compose up -d --build api worker
-Invoke-RestMethod http://localhost:5188/health/ready
-```
-
-Keep the two generated values in a private secret store if reusing the volumes. Generating a new password does not change an existing SQL volume. Compose binds HTTP and SQL to loopback. SQL authentication as sa and optional encryption are for this isolated development setup only. Use managed credentials, encrypted connections and HTTPS in any shared environment. No host applies migrations on startup.
-
-The worker requires STARTTLS SMTP for account delivery. Set the SMTP variables and EMAIL_ENABLED in an ignored .env before launching it. Verification cannot be bypassed. An operator must grant a verified account the catalog.manage permission and publish at least one approved category before space creation. See [configuration and tests](docs/development/Runbook.md). Automated integration tests exercise the workflows without delivering mail.
+Email delivery defaults to off. Use a local SMTP sink to verify disposable accounts. An operator must grant a verified account the `catalog.manage` permission and publish an approved category before space creation. No host applies migrations on startup.
 
 ## Project map
 

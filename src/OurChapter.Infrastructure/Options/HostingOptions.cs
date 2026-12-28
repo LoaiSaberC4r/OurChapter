@@ -15,7 +15,7 @@ public enum HostingProfile
 
 public sealed class WorkerOptions
 {
-    public WorkerMode Mode { get; init; } = WorkerMode.Standalone;
+    public WorkerMode Mode { get; init; } = WorkerMode.Embedded;
     public HostingProfile Profile { get; init; } = HostingProfile.Standard;
     public int? MinPollIntervalMs { get; init; }
     public int? MaxPollIntervalMs { get; init; }

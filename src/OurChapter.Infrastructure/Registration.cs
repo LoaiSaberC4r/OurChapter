@@ -37,8 +37,8 @@ public static class Registration
             .WithTracing(t => t.AddSource("OurChapter"));
         if (!worker) services.AddSlices();
         else services.AddScoped<Actor>().AddSingleton(TimeProvider.System);
-        services.AddDbContext<OurChapterDbContext>(o => o.UseSqlServer(config.GetConnectionString("Database")
-            ?? throw new InvalidOperationException("Set ConnectionStrings:Database")));
+        var database = BackendConfiguration.RequireDatabase(config.GetConnectionString("Database"));
+        services.AddDbContext<OurChapterDbContext>(o => o.UseSqlServer(database));
         if (!worker) services.AddScoped<Application.Library.ISearchService, SqlSearch>();
         services.AddScoped<Application.Books.IBookPageReader, BookPageReader>();
         services.AddScoped<Application.Journey.IJourneyReadModel, JourneyReadModel>();
@@ -125,7 +125,7 @@ public static class Registration
         services.AddScoped<Application.Accounts.IAccounts, Accounts.Accounts>();
 
         var shouldHostWorker = worker
-            ? workerOptions.Mode != WorkerMode.Disabled
+            ? workerOptions.Mode == WorkerMode.Standalone
             : workerOptions.Mode == WorkerMode.Embedded;
         if (shouldHostWorker && !services.Any(s => s.ServiceType == typeof(WorkerServicesMarker)))
         {
