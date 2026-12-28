@@ -81,6 +81,10 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("ConnectionStrings:Database", DatabaseConnectionString);
         builder.UseSetting("Security:SigningKey", signingKey);
         builder.UseSetting("Storage:Root", Root);
+        builder.UseSetting("Keys:Path", Path.Combine(scratch, "app-keys"));
+        builder.UseSetting("Worker:Mode", "Disabled");
+        builder.UseSetting("EmailOutbox:Enabled", "false");
+        builder.UseSetting("Smtp:User", "");
         builder.UseSetting("Backup:Root", Path.Combine(scratch, "sets"));
         builder.UseSetting("Backup:Exchange", Path.Combine(scratch, "work"));
         builder.UseSetting("Backup:SqlExchange", "/oc-exchange");

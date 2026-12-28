@@ -23,8 +23,10 @@ public sealed class Tokens(IConfiguration configuration, TimeProvider time, Secu
     private readonly SymmetricSecurityKey key = Key(configuration);
     private static SymmetricSecurityKey Key(IConfiguration config)
     {
-        var bytes = Convert.FromBase64String(config["Security:SigningKey"] ?? throw new InvalidOperationException("Set Security:SigningKey"));
-        if (bytes.Length < 32) throw new InvalidOperationException("Signing key requires 32 random bytes");
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(config["Security:SigningKey"] ?? ""); }
+        catch (FormatException) { throw new InvalidOperationException("Set Security:SigningKey to valid Base64."); }
+        if (bytes.Length < 32) throw new InvalidOperationException("Security:SigningKey requires at least 32 random bytes.");
         return new SymmetricSecurityKey(bytes);
     }
     public TokenValidationParameters Validation => new()

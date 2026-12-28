@@ -3,6 +3,11 @@
 **/bin
 **/obj
 .env*
+**/.env*
+**/appsettings.*.local.json*
+**/appsettings.*.private.json
+**/appsettings.Production.json
+**/secrets.json
 logs
 TestResults
 src/BuildingBlock

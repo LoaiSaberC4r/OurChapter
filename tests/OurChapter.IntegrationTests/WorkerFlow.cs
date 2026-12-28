@@ -13,7 +13,8 @@ public sealed partial class Flows
         var configuration = app.Services.GetRequiredService<IConfiguration>();
         using var host = worker::WorkerHost.Create([
             "--ConnectionStrings:Database",configuration.GetConnectionString("Database")!,
-            "--Storage:Root",app.Root,"--EmailOutbox:Enabled","false","--environment","Development"]);
+            "--Storage:Root",app.Root,"--Keys:Path",configuration["Keys:Path"]!, "--Worker:Mode","Standalone",
+            "--EmailOutbox:Enabled","false","--environment","Development"]);
         await host.StartAsync(Ct);
         var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
         Assert.True(lifetime.ApplicationStarted.IsCancellationRequested);

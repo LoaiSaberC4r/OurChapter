@@ -1,10 +1,20 @@
 name: ourchapter
 x-backend: &backend
-  ConnectionStrings__Database: "Server=sqlserver;Database=OurChapterDev;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Set the local SQL password};Encrypt=Optional"
+  LocalDocker__SqlSaPassword: "${MSSQL_SA_PASSWORD:?Set the local SQL password}"
+  LocalDocker__Server: "sqlserver,1433"
+  LocalDocker__Database: "${LOCAL_SQL_DATABASE:-OurChapterDev}"
   Storage__Root: /private
   Keys__Path: /keys
   DOTNET_ENVIRONMENT: Development
   PublicOrigin: ${PUBLIC_ORIGIN:-https://localhost:7188}
+  Worker__Mode: "${WORKER_MODE:-Standalone}"
+  EmailOutbox__Enabled: "${EMAIL_ENABLED:-false}"
+  Smtp__Host: "${SMTP_HOST:-}"
+  Smtp__From: "${SMTP_FROM:-}"
+  Smtp__Port: "${SMTP_PORT:-587}"
+  Smtp__Security: "${SMTP_SECURITY:-StartTls}"
+  Smtp__User: "${SMTP_USER:-}"
+  Smtp__Password: "${SMTP_PASSWORD:-}"
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -22,7 +32,6 @@ services:
     environment:
       <<: *backend
       Security__SigningKey: "${OC_SIGNING_KEY:?Set a random base64 key}"
-      Worker__Mode: "${WORKER_MODE:-Standalone}"
     depends_on: [sqlserver]
     ports:
       - "127.0.0.1:5188:8080"
@@ -38,13 +47,6 @@ services:
       - seccomp=./deploy/playwright-seccomp.json
     environment:
       <<: *backend
-      Worker__Mode: Standalone
-      EmailOutbox__Enabled: "${EMAIL_ENABLED:-false}"
-      Smtp__Host: "${SMTP_HOST:-}"
-      Smtp__From: "${SMTP_FROM:-}"
-      Smtp__Port: "${SMTP_PORT:-587}"
-      Smtp__User: "${SMTP_USER:-}"
-      Smtp__Password: "${SMTP_PASSWORD:-}"
     volumes:
       - private:/private
       - keys:/keys

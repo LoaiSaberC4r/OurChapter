@@ -13,4 +13,8 @@ logs/
 *.db-wal
 .env
 .env.*
-!.env.example
+appsettings.*.local.json
+appsettings.*.local.json.*.tmp
+appsettings.Production.json
+appsettings.*.private.json
+secrets.json

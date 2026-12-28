@@ -4,27 +4,27 @@ OurChapter is a private memory library and book studio for two partners. This re
 
 ## Start locally
 
-See the [backend candidate report](docs/development/OC-MASTER-004.md), [full verification runbook](docs/development/Runbook.md#full-backend-verification) and [integration guide](docs/api/Frontend-Integration.md).
-
-Use a .NET 10 SDK, SQL Server, Docker with Linux containers, and PowerShell 7. The SDK and EF CLI are pinned in global.json and dotnet-tools.json. From the root, run the following in a fresh shell for a disposable local database.
+Use the .NET 10 SDK, PowerShell 7.4+ for setup and a development SQL Server. From the backend root, restore tools and packages. On a **fresh installation only**, create your private file once.
 
 ```powershell
 dotnet tool restore
-dotnet restore
-dotnet build -c Release --no-restore
-$env:MSSQL_SA_PASSWORD = [guid]::NewGuid().ToString("N") + 'zA3!'
-$env:OC_SIGNING_KEY = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
-docker compose up -d sqlserver
-$env:ConnectionStrings__Database = "Server=localhost,14333;Database=OurChapterDev;User Id=sa;Password=$env:MSSQL_SA_PASSWORD;Encrypt=Optional"
-# Wait for SQL Server to accept connections before applying migrations.
-dotnet tool run dotnet-ef database update --project src/OurChapter.Infrastructure --configuration Release --no-build
-docker compose up -d --build api worker
-Invoke-RestMethod http://localhost:5188/health/ready
+dotnet restore OurChapter.sln
+pwsh -NoProfile -File scripts/setup-development.ps1 -New
 ```
 
-Keep the two generated values in a private secret store if reusing the volumes. Generating a new password does not change an existing SQL volume. Compose binds HTTP and SQL to loopback. SQL authentication as sa and optional encryption are for this isolated development setup only. Use managed credentials, encrypted connections and HTTPS in any shared environment. No host applies migrations on startup.
+Set `ConnectionStrings:Database` in **`appsettings.Development.local.json` next to `OurChapter.sln`**. The setup script generates a persistent signing key and private paths. See the [sanitized example](appsettings.Development.local.example.json) and [runbook](docs/development/Runbook.md#native-hosts) for SQL Express, migration from a previous installation, optional Compose, mail and worker modes. Reuse existing credentials, storage and keys.
 
-The worker requires STARTTLS SMTP for account delivery. Set the SMTP variables and EMAIL_ENABLED in an ignored .env before launching it. Verification cannot be bypassed. An operator must grant a verified account the catalog.manage permission and publish at least one approved category before space creation. See [configuration and tests](docs/development/Runbook.md). Automated integration tests exercise the workflows without delivering mail.
+```powershell
+dotnet build OurChapter.sln -c Release --no-restore
+dotnet ef dbcontext info --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build -- --environment Development
+# Check the server and catalog before updating your development database.
+dotnet ef database update --project src/OurChapter.Infrastructure --startup-project src/OurChapter.Api --configuration Release --no-build -- --environment Development
+dotnet run --project src/OurChapter.Api -c Release --no-build --launch-profile OurChapter.Api
+```
+
+For Visual Studio F5, select only `OurChapter.Api` as the startup project and use its project profile. The API runs the embedded worker by default. Check [readiness](http://localhost:5188/health/ready) and [Development OpenAPI](http://localhost:5188/openapi/v1.json). No host applies migrations on startup.
+
+Email delivery defaults to off. Configure a safe SMTP sink to verify a disposable account. An operator must grant a verified account the `catalog.manage` permission and publish an approved category before space creation. See the [backend candidate report](docs/development/OC-MASTER-004.md), [full verification runbook](docs/development/Runbook.md#full-backend-verification) and [integration guide](docs/api/Frontend-Integration.md).
 
 ## Project map
 

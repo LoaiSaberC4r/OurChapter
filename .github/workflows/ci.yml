@@ -11,6 +11,7 @@ jobs:
       OC_BACKUP_CHECK: '1'
       EMAIL_ENABLED: 'false'
       EmailOutbox__Enabled: 'false'
+      COMPOSE_DISABLE_ENV_FILE: '1'
     steps:
       - name: Reserve space for SQL Server, backup restores and media
         if: runner.environment == 'github-hosted'
@@ -27,9 +28,10 @@ jobs:
         with:
           python-version: '3.13'
       - run: dotnet tool restore
+      - run: pwsh -NoProfile -File tests/OurChapter.IntegrationTests/DevelopmentSetup.ps1
       - run: dotnet restore
       - run: dotnet build OurChapter.sln -c Release --no-restore
-      - run: dotnet tool run dotnet-ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build
+      - run: dotnet ef migrations has-pending-model-changes --project src/OurChapter.Infrastructure --configuration Release --no-build -- --ConnectionStrings:Database "Server=offline.invalid;Database=ModelOnly;Integrated Security=True"
       - run: dotnet list OurChapter.sln package --vulnerable --include-transitive --no-restore
       - name: Build the disposable API and worker hosts
         run: |

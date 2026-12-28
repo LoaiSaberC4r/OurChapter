@@ -26,14 +26,32 @@ internal sealed class DeploymentSecurity(
             ValidateToolPath(tools.ResolveChromium(config), "Tools:ChromiumPath");
         }
 
-        if (!environment.IsProduction()) return;
-
         string Required(string name) => !string.IsNullOrWhiteSpace(config[name]) ? config[name]! :
-            throw new InvalidOperationException("Production configuration required for " + name);
+            throw new InvalidOperationException("Configuration required for " + name);
         static void Check(bool ok, string message)
         {
             if (!ok) throw new InvalidOperationException(message);
         }
+
+        if (config.GetValue("EmailOutbox:Enabled", false))
+        {
+            var smtpHost = Required("Smtp:Host");
+            Required("Smtp:From");
+            if (!string.IsNullOrEmpty(config["Smtp:User"])) Required("Smtp:Password");
+            Check(int.TryParse(config["Smtp:Port"] ?? "587", out var port) && port is > 0 and <= 65535, "Invalid Smtp:Port.");
+            _ = SmtpDelivery.ResolveSecurity(config["Smtp:Security"], smtpHost, environment);
+        }
+
+        if (environment.IsDevelopment())
+        {
+            var storage = Required("Storage:Root");
+            var keys = Required("Keys:Path");
+            Check(Path.IsPathFullyQualified(storage) && Path.IsPathFullyQualified(keys), "Use absolute Storage:Root and Keys:Path.");
+            var web = NormalizeDir(Path.Combine(environment.ContentRootPath, "wwwroot"));
+            Check(!NormalizeDir(storage).StartsWith(web, StringComparison.OrdinalIgnoreCase) &&
+                !NormalizeDir(keys).StartsWith(web, StringComparison.OrdinalIgnoreCase), "Keep storage and keys outside wwwroot.");
+        }
+        if (!environment.IsProduction()) return;
 
         var storageRoot = Required("Storage:Root");
         var keysPath = Required("Keys:Path");
@@ -68,14 +86,6 @@ internal sealed class DeploymentSecurity(
 
         Check(Uri.TryCreate(Required("PublicOrigin"), UriKind.Absolute, out var url) && url.Scheme == "https" && url.UserInfo == "",
             "Use an HTTPS public origin without credentials.");
-
-        if (config.GetValue("EmailOutbox:Enabled", true))
-        {
-            var smtpHost = Required("Smtp:Host");
-            Required("Smtp:From");
-            if (!string.IsNullOrEmpty(config["Smtp:User"])) Required("Smtp:Password");
-            _ = SmtpDelivery.ResolveSecurity(config["Smtp:Security"], smtpHost, environment);
-        }
 
         ValidateToolPath(tools.FfmpegPath, "Tools:FfmpegPath");
         ValidateToolPath(tools.FfprobePath, "Tools:FfprobePath");

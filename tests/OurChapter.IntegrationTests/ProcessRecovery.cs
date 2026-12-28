@@ -52,6 +52,8 @@ public sealed partial class Flows
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "OurChapter.Worker.dll"));
         start.Environment["ConnectionStrings__Database"] = connection.ConnectionString;
         start.Environment["DOTNET_ENVIRONMENT"] = "Development";
+        start.Environment["Worker__Mode"] = "Standalone";
+        start.Environment["Keys__Path"] = app.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>()["Keys:Path"];
         start.Environment["Storage__Root"] = app.Root;
         start.Environment["EmailOutbox__Enabled"] = "false";
         start.Environment["Backup__EveryHours"] = "0";

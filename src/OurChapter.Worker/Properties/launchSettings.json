@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "OurChapter.Worker": {
+      "commandName": "Project",
+      "environmentVariables": { "DOTNET_ENVIRONMENT": "Development" }
+    }
+  }
+}

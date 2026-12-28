@@ -34,6 +34,8 @@ public sealed partial class Flows
             start.Environment["MSSQL_SA_PASSWORD"] = connection.Password;
             start.Environment["OC_SIGNING_KEY"] = key;
             start.Environment["EMAIL_ENABLED"] = "false";
+            start.Environment["COMPOSE_DISABLE_ENV_FILE"] = "1";
+            start.Environment["WORKER_MODE"] = "Standalone";
             foreach (var arg in args) start.ArgumentList.Add(arg);
             using var process = Process.Start(start)!;
             var output = process.StandardOutput.ReadToEndAsync();
