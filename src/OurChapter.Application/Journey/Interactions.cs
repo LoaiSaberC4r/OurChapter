@@ -134,6 +134,8 @@ public static class Messages
         ("memory", _) => "Your shared memories have changed",
         ("book", "ar") => "تحديث في الكتب",
         ("book", _) => "Your book has changed",
+        ("reading", "ar") => "دعاك شريكك للقراءة معًا",
+        ("reading", _) => "Your partner invited you to read together",
         ("reaction", "ar") => "لديك تفاعل جديد",
         ("reaction", _) => "You have a new reaction",
         ("approval", "ar") => "طلب حذف بانتظار موافقتك",

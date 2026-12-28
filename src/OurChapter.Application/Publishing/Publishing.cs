@@ -1,10 +1,12 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using OurChapter.Application.Library;
 namespace OurChapter.Application.Publishing;
 
 public sealed record OutputRequest(Guid Operation, string Kind, Guid? Target = null, PrintSettings? Print = null, int? Revision = null);
 public sealed record PrintSettings(string Size = "A4", bool Landscape = false, bool HighQuality = false, Guid[]? Pages = null, bool PageNumbers = false,
-    bool? IncludeQr = null, bool? IncludeCovers = null);
+    bool? IncludeQr = null, bool? IncludeCovers = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Preview = false);
 public sealed record PrintReceipt(Guid Id, int Revision, PrintSettings Settings, DateTimeOffset Until);
 public sealed record Retarget(int Version, ReferenceRequest Reference);
 public sealed record OutputInfo(Guid Id, string Kind, string State, DateTimeOffset Until, string? Warning, MediaRights Rights);
@@ -17,7 +19,8 @@ public sealed record MediaRights(string Code, string Message, bool CopiesRecalla
         CopiesRecallable: false, ExternalVideoRequiresVisiblePlayer: true, ExternalAudioExtractionAllowed: false);
 }
 public sealed record ReferenceRequest(Guid Target, string Kind, int Scale = 6, string? Color = null, string? Destination = null);
-public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null, int Version = 1, string? Color = null);
+public sealed record TargetInfo(Guid Id, string Kind, string? Destination = null, int Version = 1, string? Color = null,
+    int Books = 0, int Revisions = 0, int CurrentDraftBooks = 0);
 public interface IQrEncoder { Stream Encode(Guid id, int scale, string? color); }
 
 public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncoder qr, TimeProvider time, IAtomic atomic) : ISlice
@@ -101,8 +104,11 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
         var now = time.GetUtcNow();
         var jobs = await db.Publications.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Target == book &&
             x.UserId == actor.User && x.Kind == "pdf" && x.Revision != null && x.Until > now && x.State != "revoked")
-            .OrderByDescending(x => x.Until).Take(10).ToListAsync(ct);
-        return jobs.Select(x => new PrintReceipt(x.Id, x.Revision!.Value, JsonSerializer.Deserialize<PrintSettings>(x.Options)!, x.Until)).ToList();
+            .OrderByDescending(x => x.Until).Take(30).ToListAsync(ct);
+        return jobs.Select(x => (Row: x, Settings: JsonSerializer.Deserialize<PrintSettings>(x.Options)!))
+            .Where(x => !x.Settings.Preview)
+            .Take(10)
+            .Select(x => new PrintReceipt(x.Row.Id, x.Row.Revision!.Value, x.Settings, x.Row.Until)).ToList();
     }
     public async Task<OutputInfo> Status(Guid id, CancellationToken ct)
     {
@@ -146,7 +152,44 @@ public sealed class Publishing(IStore db, Actor actor, IObjects files, IQrEncode
     public async Task<TargetInfo> Target(Guid id, CancellationToken ct)
     {
         var item = await Resolve(id, ct);
-        return new(item.Target, item.Kind, item.Destination, item.Version, item.Color);
+        var needle = id.ToString("D");
+        var activeBooks = db.Books.AsNoTracking().Where(b => b.SpaceId == actor.Space && b.Deleted == null);
+        var candidateIds = await db.Revisions.AsNoTracking()
+            .Where(r => r.SpaceId == actor.Space && r.Snapshot.Contains(needle) && activeBooks.Any(b => b.Id == r.BookId))
+            .Select(r => r.BookId).Distinct().ToListAsync(ct);
+        var pageHits = await db.BookPages.AsNoTracking()
+            .Where(p => p.SpaceId == actor.Space && p.CanvasJson.Contains(needle) && activeBooks.Any(b => b.Id == p.BookId))
+            .Select(p => p.BookId).Distinct().ToListAsync(ct);
+        var candidates = candidateIds.Union(pageHits).Distinct().ToArray();
+        int books = 0, revisions = 0, currentDraftBooks = 0;
+        if (candidates.Length > 0)
+        {
+            static bool HasCode(Design d, Guid code) =>
+                d.Pages.Any(p => p.Elements.Any(e => e.Qr == code));
+            var rows = await activeBooks.Where(b => candidates.Contains(b.Id)).ToListAsync(ct);
+            foreach (var book in rows)
+            {
+                var current = await Books.Studio.LoadDesign(db, actor.Space, book, ct);
+                var inCurrent = HasCode(current, id);
+                if (inCurrent && !book.Final) currentDraftBooks++;
+                var bookAffected = inCurrent;
+                var replay = new Books.RevisionHistory.Replay();
+                var history = db.Revisions.AsNoTracking()
+                    .Where(r => r.SpaceId == actor.Space && r.BookId == book.Id)
+                    .OrderBy(r => r.Number)
+                    .Select(r => new { r.Number, r.Snapshot });
+                await foreach (var rev in history.AsAsyncEnumerable().WithCancellation(ct))
+                {
+                    if (HasCode(replay.Add(rev.Number, rev.Snapshot), id))
+                    {
+                        revisions++;
+                        bookAffected = true;
+                    }
+                }
+                if (bookAffected) books++;
+            }
+        }
+        return new(item.Target, item.Kind, item.Destination, item.Version, item.Color, books, revisions, currentDraftBooks);
     }
     public Task<Receipt> UpdateQr(Guid id, Retarget update, CancellationToken ct) => atomic.Run(async () =>
     {

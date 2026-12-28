@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -98,18 +100,24 @@ public sealed record Design(string Title, Canvas[] Pages, Guid? Cover = null, st
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Binding? Binding = null)
 {
     // Restore or undo a historical V1 checkpoint into a V2 draft.
-    // Keep page anchors intact and disambiguate element IDs formerly local to a page.
+    // Keep page anchors intact and deterministically disambiguate element IDs formerly local to a page.
     public Design UpgradeLegacy()
     {
         if (Binding != null) return this;
         var used = Pages.Select(p => p.Id).ToHashSet();
         var chapters = new Dictionary<string, Guid>(StringComparer.Ordinal);
-        Guid Identity(Guid id)
+        Guid Identity(Guid pageId, Guid elementId, int pageIndex, int elementIndex)
         {
-            while (!used.Add(id)) id = Guid.NewGuid();
-            return id;
+            if (used.Add(elementId)) return elementId;
+            for (var attempt = 1; ; attempt++)
+            {
+                var input = Encoding.UTF8.GetBytes($"{pageId:N}:{elementId:N}:{pageIndex}:{elementIndex}:{attempt}");
+                var hash = SHA256.HashData(input);
+                var candidate = new Guid(hash.AsSpan(0, 16));
+                if (candidate != Guid.Empty && used.Add(candidate)) return candidate;
+            }
         }
-        var pages = Pages.Select(page =>
+        var pages = Pages.Select((page, pageIndex) =>
         {
             Guid? chapter = null;
             if (!string.IsNullOrWhiteSpace(page.Chapter))
@@ -120,9 +128,9 @@ public sealed record Design(string Title, Canvas[] Pages, Guid? Cover = null, st
             return page with
             {
                 Schema = 2, Details = new(chapter),
-                Elements = page.Elements.Select(e => e with
+                Elements = page.Elements.Select((e, elementIndex) => e with
                 {
-                    Id = Identity(e.Id),
+                    Id = Identity(page.Id, e.Id, pageIndex, elementIndex),
                     Kind = e.Kind == "note" && string.IsNullOrWhiteSpace(e.Text) ? "placeholder" : e.Kind
                 }).ToArray()
             };

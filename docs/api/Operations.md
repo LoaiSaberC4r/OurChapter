@@ -72,7 +72,7 @@ The 222 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/books/{id}/activities | Active membership or pending founder | — (id, before) | 200 AuditView[] |
 | PUT | /api/v1/books/{id}/bookmark | Active membership or pending founder | Anchor (id) | 200 Anchor |
 | PUT | /api/v1/books/{id}/canvas | Active membership or pending founder | BookEdit (id) | 200 Receipt |
-| GET | /api/v1/books/{id}/chapters | Active membership or pending founder | — (id) | 200 AnonymousTypeOfstringAndIEnumerableOfGuid[] |
+| GET | /api/v1/books/{id}/chapters | Active membership or pending founder | — (id) | 200 AnonymousTypeOfGuidAndstringAndIEnumerableOfGuid[] |
 | POST | /api/v1/books/{id}/duplicate | Active membership or pending founder | — (id, operation) | 200 Receipt |
 | POST | /api/v1/books/{id}/finalize | Active membership or pending founder | Transition (id) | 200 Receipt |
 | POST | /api/v1/books/{id}/layout | Active membership or pending founder | ApplyLayout (id) | 200 Receipt |

@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -55,6 +58,21 @@ services.AddAuthorization();
 services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = 429;
+    o.OnRejected = async (context, token) =>
+    {
+        var ctx = context.HttpContext;
+        var retrySeconds = 10;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            retrySeconds = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds));
+        ctx.Response.Headers.RetryAfter = retrySeconds.ToString(CultureInfo.InvariantCulture);
+        var group = ctx.Items.TryGetValue("rate.group", out var g) ? g as string ?? "regular" : "regular";
+        var partHash = ctx.Items.TryGetValue("rate.partition", out var p) ? p as string ?? "anon" : "anon";
+        var logger = ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OurChapter.RateLimit");
+        logger.LogWarning("RateRejected {Method} {Route} group={Group} partition={Partition} retryAfter={RetryAfter} {Correlation}",
+            ctx.Request.Method, ProblemMiddleware.RouteTemplate(ctx), group, partHash, retrySeconds, ctx.TraceIdentifier);
+        if (!ctx.Response.HasStarted)
+            await ProblemMiddleware.Write(ctx, StatusCodes.Status429TooManyRequests, "http.429");
+    };
     o.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
     {
         var path = ctx.Request.Path.Value?.ToLowerInvariant() ?? "";
@@ -64,6 +82,7 @@ services.AddRateLimiter(o =>
             _ when path.StartsWith("/api/v1/auth/reset", StringComparison.Ordinal) => ("recovery", 12),
             _ when path.StartsWith("/api/v1/auth", StringComparison.Ordinal) => ("auth", 30),
             _ when path.StartsWith("/api/v1/media/uploads", StringComparison.Ordinal) => ("uploads", 600),
+            _ when path.StartsWith("/api/v1/live", StringComparison.Ordinal) => ("live", 300),
             _ when path.StartsWith("/api/v1/search", StringComparison.Ordinal) => ("search", 120),
             _ when path.Contains("generation", StringComparison.Ordinal) => ("generation", 40),
             _ when path.StartsWith("/api/v1/imports", StringComparison.Ordinal) => ("imports", 60),
@@ -72,10 +91,13 @@ services.AddRateLimiter(o =>
         };
         var partition = actor.User == Guid.Empty ? ctx.Connection.RemoteIpAddress?.ToString() :
             group is "imports" or "generation" or "exports" ? (actor.Tenant ?? actor.User).ToString() :
-            group == "uploads" ? actor.Session.ToString() : actor.User.ToString();
-        return RateLimitPartition.GetFixedWindowLimiter($"{group}:{partition}", _ => new FixedWindowRateLimiterOptions
+            group is "uploads" or "live" ? actor.Session.ToString() : actor.User.ToString();
+        ctx.Items["rate.group"] = group;
+        ctx.Items["rate.partition"] = ProblemMiddleware.Pseudonym(partition);
+        return RateLimitPartition.GetSlidingWindowLimiter($"{group}:{partition}", _ => new SlidingWindowRateLimiterOptions
         {
             Window = TimeSpan.FromMinutes(1),
+            SegmentsPerWindow = 6,
             PermitLimit = permits,
             QueueLimit = 0
         });

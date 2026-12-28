@@ -6461,7 +6461,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/AnonymousTypeOfstringAndIEnumerableOfGuid"
+                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndIEnumerableOfGuid"
                   }
                 }
               }
@@ -9114,6 +9114,39 @@
           }
         }
       },
+      "AnonymousTypeOfGuidAndstringAndIEnumerableOfGuid": {
+        "required": [
+          "id",
+          "title",
+          "pages"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pages": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
       "AnonymousTypeOfintAndintAndint": {
         "required": [
           "minimum",
@@ -9213,31 +9246,6 @@
             ],
             "items": {
               "type": "string"
-            }
-          }
-        }
-      },
-      "AnonymousTypeOfstringAndIEnumerableOfGuid": {
-        "required": [
-          "title",
-          "pages"
-        ],
-        "type": "object",
-        "properties": {
-          "title": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "pages": {
-            "type": [
-              "null",
-              "array"
-            ],
-            "items": {
-              "type": "string",
-              "format": "uuid"
             }
           }
         }
@@ -9890,6 +9898,23 @@
           },
           "design": {
             "$ref": "#/components/schemas/Design"
+          },
+          "editions": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32",
+            "default": 0
+          },
+          "canUndo": {
+            "type": "boolean",
+            "default": false
+          },
+          "canRedo": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -11532,6 +11557,13 @@
             ]
           },
           "template": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "chapterId": {
             "type": [
               "null",
               "string"
@@ -13683,6 +13715,10 @@
               "null",
               "boolean"
             ]
+          },
+          "preview": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -14220,6 +14256,21 @@
               "string"
             ],
             "format": "date-time"
+          },
+          "authorName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "edition": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -14905,6 +14956,33 @@
               "null",
               "string"
             ]
+          },
+          "books": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32",
+            "default": 0
+          },
+          "revisions": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32",
+            "default": 0
+          },
+          "currentDraftBooks": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32",
+            "default": 0
           }
         }
       },

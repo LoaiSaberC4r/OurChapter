@@ -48,6 +48,9 @@ public sealed class NotificationLinks(IStore db, Interactions inbox, Actor actor
             case "reaction":
                 if (await Publisher.Available(db, actor.Space, "book", target, ct)) return new("book", target);
                 goto case "memory";
+            case "reading":
+                Require(await Publisher.Available(db, actor.Space, "book", target, ct), "missing", 404);
+                return new("reading", target);
             case "memory":
             case "book":
                 var kind = notice.Kind == "reaction" ? "memory" : notice.Kind;

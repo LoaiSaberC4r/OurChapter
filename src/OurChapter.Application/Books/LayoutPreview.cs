@@ -13,11 +13,14 @@ internal static class LayoutPreview
         Require(export != null, "print.preview", 409);
         var print = JsonSerializer.Deserialize<PrintSettings>(export!.Options)!;
         Require(print.Size == proposed.Size && print.Landscape == proposed.Landscape &&
+            (print.IncludeCovers != false || proposed.Pages.All(p => p.Details?.CoverSide == null)) &&
             (print.Pages == null || proposed.Pages.All(p => print.Pages.Contains(p.Id))), "print.preview", 409);
         var json = await db.Revisions.Where(r => r.SpaceId == actor.Space && r.BookId == book && r.Number == export.Revision)
             .Select(r => r.Snapshot).SingleOrDefaultAsync(ct);
         Require(json != null, "print.preview", 409);
         var historical = await RevisionHistory.Read(db, actor.Space, book, export.Revision!.Value, json!, ct);
+        if (historical.Binding == null && proposed.Binding != null)
+            historical = historical.UpgradeLegacy();
         var rendered = await Studio.AvailableDesign(db, actor.Space, historical, ct);
         Require(JsonSerializer.Serialize(rendered.Pages) == JsonSerializer.Serialize(proposed.Pages), "print.preview", 409);
     }

@@ -36,6 +36,40 @@ public sealed class LiveMember
     public bool Memory { get; init; }
     public DateTimeOffset Expires { get; set; }
 }
+
+// Expiring minimal recovery record for Reading Together across process recycles.
+// Stores ONLY essential room references, controller, revision, anchor, sequence and expiry.
+// Never stores private media bytes/URLs, note contents or media synchronization consent.
+public sealed class ReadingRoom
+{
+    public Guid SpaceId { get; init; }
+    public Guid BookId { get; init; }
+    public Guid SessionId { get; set; }
+    public Guid HostUserId { get; set; }
+    public Guid GuestUserId { get; set; }
+    public Guid ControllerUserId { get; set; }
+    public Guid? RequestUserId { get; set; }
+    public int Revision { get; set; }
+    public Guid PageId { get; set; }
+    public int Sequence { get; set; }
+    public bool Joined { get; set; }
+    public DateTimeOffset Until { get; set; }
+
+    public Reading ToReading() => new(SessionId, HostUserId, GuestUserId, Revision, PageId, Until, ControllerUserId, Sequence, Joined, RequestUserId);
+    public void Apply(Reading room)
+    {
+        SessionId = room.Id;
+        HostUserId = room.Host;
+        GuestUserId = room.Guest;
+        ControllerUserId = room.Controller;
+        RequestUserId = room.Request;
+        Revision = room.Revision;
+        PageId = room.Page;
+        Sequence = room.Sequence;
+        Joined = room.Joined;
+        Until = room.Until;
+    }
+}
 public sealed class ReminderCheckpoint
 {
     public Guid UserId { get; init; }
@@ -83,6 +117,7 @@ public sealed partial class OurChapterDbContext
     public DbSet<Operation> Operations => Set<Operation>();
     public DbSet<OperationItem> OperationItems => Set<OperationItem>();
     public DbSet<Artifact> Artifacts => Set<Artifact>();
+    public DbSet<ReadingRoom> ReadingRooms => Set<ReadingRoom>();
     private void ConfigureAdvanced(ModelBuilder b)
     {
         b.HasDbFunction(typeof(SearchText).GetMethod(nameof(SearchText.Key))!).HasName("SearchKey").HasSchema("dbo");
@@ -95,6 +130,13 @@ public sealed partial class OurChapterDbContext
         live.HasIndex(x => new { x.SpaceId, x.Target, x.Expires });
         live.HasIndex(x => x.Expires);
         live.HasOne<Session>().WithMany().HasForeignKey(x => x.Session);
+
+        var room = b.Entity<ReadingRoom>();
+        room.ToTable("ReadingRooms", "collaboration").HasKey(x => new { x.SpaceId, x.BookId });
+        room.HasIndex(x => x.Until);
+        room.Property(x => x.Sequence).IsConcurrencyToken();
+        room.HasOne<Book>().WithMany().HasForeignKey(x => new { x.SpaceId, x.BookId })
+            .HasPrincipalKey(x => new { x.SpaceId, x.Id });
         var saved = b.Entity<SavedSearch>();
         saved.ToTable("SavedSearches", "memories");
         saved.HasOne<Account>().WithMany().HasForeignKey(x => x.UserId);

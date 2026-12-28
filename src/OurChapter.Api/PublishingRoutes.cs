@@ -19,7 +19,7 @@ public static class PublishingRoutes
         exports.MapGet("/{id:guid}/download", async (Guid id, Publishing h, CancellationToken ct) => LibraryRoutes.File(await h.Download(id, ct)))
             .Download("application/zip", "application/pdf");
         api.MapPost("/books/{id:guid}/preview", (Guid id, PreviewRequest r, Publishing h, CancellationToken ct) =>
-            h.Queue(new(r.Operation, "pdf", id, new(r.Size, r.Landscape, false, r.Page is Guid page ? [page] : null, r.PageNumbers), r.Revision), ct));
+            h.Queue(new(r.Operation, "pdf", id, new(r.Size, r.Landscape, false, r.Page is Guid page ? [page] : null, r.PageNumbers, Preview: true), r.Revision), ct));
         var qr = api.MapGroup("/qr").WithTags("QR");
         qr.MapPost("/", (ReferenceRequest r, Publishing h, CancellationToken ct) => h.CreateQr(r, ct));
         qr.MapPut("/{id:guid}", (Guid id, Retarget r, Publishing h, CancellationToken ct) => h.UpdateQr(id, r, ct));

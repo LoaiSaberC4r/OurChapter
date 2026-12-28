@@ -17,8 +17,14 @@ internal sealed class PresenceMonitor(Presence presence, IServiceScopeFactory sc
                 if (clock.GetUtcNow() >= cleanup)
                 {
                     var now = clock.GetUtcNow();
-                    await scope.ServiceProvider.GetRequiredService<OurChapterDbContext>().Set<LiveMember>()
-                        .Where(x => x.Expires <= now).ExecuteDeleteAsync(stoppingToken);
+                    var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                    await db.Set<LiveMember>().Where(x => x.Expires <= now).ExecuteDeleteAsync(stoppingToken);
+                    await db.ReadingRooms.Where(x => x.Until <= now).ExecuteDeleteAsync(stoppingToken);
+                    foreach (var stale in presence.Rooms.Where(p => p.Value.Until <= now))
+                    {
+                        presence.Rooms.TryRemove(stale);
+                        presence.Media.TryRemove(stale.Key, out _);
+                    }
                     cleanup = now.AddMinutes(1);
                 }
                 foreach (var (client, subscription) in presence.Active)

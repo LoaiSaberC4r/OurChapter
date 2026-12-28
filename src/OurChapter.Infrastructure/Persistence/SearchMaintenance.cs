@@ -59,12 +59,20 @@ internal sealed class SearchMaintenance(OurChapterDbContext db, Access access, T
         while (true)
         {
             await Validate(job, ct);
-            var ids = await books.Where(b => after == null || b.Id.CompareTo(after.Value) > 0)
-                .OrderBy(b => b.Id).Select(b => b.Id).Take(8).ToArrayAsync(ct);
-            if (ids.Length == 0) break;
+            var batch = await books.Where(b => after == null || b.Id.CompareTo(after.Value) > 0)
+                .OrderBy(b => b.Id).Select(b => new { b.Id, b.StorageVersion }).Take(8).ToArrayAsync(ct);
+            if (batch.Length == 0) break;
+            var ids = batch.Select(b => b.Id).ToArray();
             await books.Where(b => ids.Contains(b.Id)).ExecuteUpdateAsync(q =>
                 q.SetProperty(b => b.Snapshot, b => b.Snapshot).SetProperty(b => b.Title, b => b.Title), ct);
-            after = ids[^1];
+            var pagedIds = batch.Where(b => b.StorageVersion == 1).Select(b => b.Id).ToArray();
+            if (pagedIds.Length > 0)
+            {
+                await db.BookPages.IgnoreQueryFilters(["ActorVisibility"])
+                    .Where(p => p.SpaceId == space && pagedIds.Contains(p.BookId))
+                    .ExecuteUpdateAsync(q => q.SetProperty(p => p.CanvasJson, p => p.CanvasJson), ct);
+            }
+            after = batch[^1].Id;
         }
         Require(await active.AnyAsync(ct), "missing", 404);
         db.Audits.Add(new Audit { UserId = job.UserId, Target = job.Id, Action = "admin.search.rebuilt", At = time.GetUtcNow() });

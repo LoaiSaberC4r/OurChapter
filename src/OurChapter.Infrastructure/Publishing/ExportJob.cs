@@ -60,7 +60,10 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
             return false;
         }
         item.Complete(warning);
-        db.Notices.Add(new Notice { UserId = item.UserId, Kind = "export", SpaceId = item.SpaceId ?? Guid.Empty, Source = item.Id, At = clock.GetUtcNow() });
+        var isPreview = item.Kind == "pdf" && !string.IsNullOrEmpty(item.Options) &&
+            (JsonSerializer.Deserialize<PrintSettings>(item.Options)?.Preview == true);
+        if (!isPreview)
+            db.Notices.Add(new Notice { UserId = item.UserId, Kind = "export", SpaceId = item.SpaceId ?? Guid.Empty, Source = item.Id, At = clock.GetUtcNow() });
         return true;
     }
 
@@ -154,10 +157,12 @@ public sealed class ExportJob(OurChapterDbContext db, Access access, Actor actor
                 while (true)
                 {
                     var batch = await books.Where(b => cursor == null || b.Id.CompareTo(cursor.Value) > 0)
-                        .OrderBy(b => b.Id).Select(b => new { b.Id, b.Version, b.Snapshot }).Take(4).ToListAsync(ct);
+                        .OrderBy(b => b.Id).Take(4).ToListAsync(ct);
                     if (batch.Count == 0) break;
-                    var visible = await Application.Books.Studio.AvailableDesigns(db, actor.Space,
-                        batch.Select(b => Design.Parse(b.Snapshot)).ToArray(), ct);
+                    var designs = new Design[batch.Count];
+                    for (var i = 0; i < batch.Count; i++)
+                        designs[i] = await Application.Books.Studio.LoadDesign(db, actor.Space, batch[i], ct);
+                    var visible = await Application.Books.Studio.AvailableDesigns(db, actor.Space, designs, ct);
                     for (int i = 0; i < batch.Count; i++)
                     {
                         var book = batch[i];

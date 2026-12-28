@@ -30,7 +30,22 @@ public static class BookRoutes
         books.MapGet("/{id:guid}/manifest", (Guid id, int? revision, BookPages h, CancellationToken ct) => h.Index(id, revision ?? 0, ct));
         books.MapPut("/{id:guid}/bookmark", (Guid id, Anchor r, BookPages h, CancellationToken ct) => h.Mark(id, r, ct));
         books.MapGet("/{id:guid}/chapters", async (Guid id, Studio h, CancellationToken ct) =>
-            (await h.Get(id, ct)).Design.Pages.GroupBy(p => p.Chapter).Select(g => new { title = g.Key, pages = g.Select(p => p.Id) }));
+        {
+            var design = (await h.Get(id, ct)).Design;
+            if (design.Binding != null)
+            {
+                var groups = design.Binding.Chapters.Select(c => new
+                {
+                    id = (Guid?)c.Id,
+                    title = (string?)c.Title,
+                    pages = design.Pages.Where(p => p.Details?.ChapterId == c.Id).Select(p => p.Id)
+                }).ToList();
+                var unassigned = design.Pages.Where(p => p.Details?.ChapterId == null && p.Details?.CoverSide == null).Select(p => p.Id).ToArray();
+                if (unassigned.Length > 0) groups.Add(new { id = (Guid?)null, title = (string?)null, pages = (IEnumerable<Guid>)unassigned });
+                return groups;
+            }
+            return design.Pages.GroupBy(p => p.Chapter).Select(g => new { id = (Guid?)null, title = g.Key, pages = g.Select(p => p.Id) }).ToList();
+        });
         foreach (var action in new[] { "finalize", "reopen", "undo", "redo" })
             books.MapPost("/{id:guid}/" + action, (Guid id, Transition r, Studio h, CancellationToken ct) => h.Change(id, action, r, ct));
         books.MapGet("/{id:guid}/revisions", (Guid id, int? after, Studio h, CancellationToken ct) => h.History(id, after ?? 0, ct));

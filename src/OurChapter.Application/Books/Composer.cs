@@ -32,7 +32,7 @@ internal static class Composer
     }
 
     public static Design Build(Generate r, List<Memory> selected, Dictionary<Guid, string> labels, Dictionary<Guid, Asset> photos,
-        string style, string language, Palette? theme, Design? original)
+        string style, string language, Palette? theme, Design? original, Guid[]? orderedPhotoIds = null)
     {
         var culture = CultureInfo.GetCultureInfo(language);
         string? Chapter(Memory m) => r.Group switch
@@ -119,7 +119,7 @@ internal static class Composer
                 }
             }
         }
-        if (r.Placements != null)
+        if (original == null && r.Placements != null)
         {
             var sources = selected.ToDictionary(m => m.Id);
             var coverId = r.Cover;
@@ -154,9 +154,9 @@ internal static class Composer
             return new(r.Title, pages.ToArray(), coverId, r.Theme?.ToString(), Description: r.Description,
                 Dedication: r.Dedication, Size: size, Landscape: landscape, Language: language, Binding: new(language == "ar" ? "rtl" : "ltr", []));
         }
-        var cover = selected[0].Primary;
         if (original == null)
         {
+            var cover = selected[0].Primary;
             pages.Add(new(Guid.NewGuid(), width, height, [
                 TextBox(r.Title, 40, 200, Math.Clamp((int)Math.Sqrt((width - 80) * 90d / r.Title.Length), 12, 26)),
                 new(Guid.NewGuid(), "photo", 40, 260, width - 80, height - 390, 1, Media: cover),
@@ -174,60 +174,158 @@ internal static class Composer
                 }
             return new(r.Title, pages.ToArray(), cover, r.Theme?.ToString(), Size: size, Landscape: landscape, Language: language);
         }
+
+        // Existing-book regeneration preserves original language, binding, covers, page IDs,
+        // media order, annotations, locked elements, panoramas and unaffected custom work.
         if (r.Change == "cover")
         {
-            var first = original.Pages.FirstOrDefault();
-            if (first == null || first.SourceMemory != null || original.Cover == null)
-                return original with { Cover = cover };
-            var updated = first with
+            var cover = r.Cover
+                ?? (orderedPhotoIds is { Length: > 0 } ? orderedPhotoIds[0] : (Guid?)null)
+                ?? (selected.Count > 0 ? selected[0].Primary : (Guid?)null);
+            Require(cover.HasValue, "media.unavailable", 404);
+            var frontIndex = Array.FindIndex(original.Pages, p => p.Details?.CoverSide == "front");
+            if (frontIndex < 0 && original.Binding == null && original.Pages.Length > 0 &&
+                original.Pages[0].SourceMemory == null && original.Cover != null)
+                frontIndex = 0;
+            if (frontIndex < 0) return original with { Cover = cover };
+            var front = original.Pages[frontIndex];
+            var replaced = false;
+            var updatedFront = front with
             {
-                Elements = first.Elements.Select(e =>
-                e.Kind == "photo" && e.Media == original.Cover ? e with { Media = cover } : e).ToArray()
+                Elements = front.Elements.Select(e =>
+                {
+                    if (e.Kind != "photo" || e.Panorama || e.Style?.Locked == true) return e;
+                    if (original.Cover.HasValue && e.Media == original.Cover.Value)
+                    {
+                        replaced = true;
+                        return e with { Media = cover };
+                    }
+                    return e;
+                }).ToArray()
             };
-            return original with { Cover = cover, Pages = [updated, .. original.Pages.Skip(1)] };
+            if (!replaced)
+            {
+                updatedFront = front with
+                {
+                    Elements = front.Elements.Select(e =>
+                    {
+                        if (!replaced && e.Kind == "photo" && !e.Panorama && e.Style?.Locked != true)
+                        {
+                            replaced = true;
+                            return e with { Media = cover };
+                        }
+                        return e;
+                    }).ToArray()
+                };
+            }
+            var nextPages = (Canvas[])original.Pages.Clone();
+            nextPages[frontIndex] = updatedFront;
+            return original with { Cover = cover, Pages = nextPages };
         }
+
+        // Resolve chapter scope safely: V2 uses stable ChapterId and rejects ambiguous duplicate titles.
+        Guid? resolvedChapterId = null;
+        if (r.Change == "chapter")
+        {
+            if (original.Binding != null)
+            {
+                if (r.ChapterId.HasValue)
+                {
+                    Require(original.Binding.Chapters.Any(c => c.Id == r.ChapterId.Value), "missing", 404);
+                    resolvedChapterId = r.ChapterId.Value;
+                }
+                else
+                {
+                    var matching = original.Binding.Chapters.Where(c => string.Equals(c.Title, r.Chapter, StringComparison.Ordinal)).ToArray();
+                    Require(matching.Length <= 1, "chapter.ambiguous", 409);
+                    if (matching.Length == 1) resolvedChapterId = matching[0].Id;
+                    else Require(original.Pages.Any(p => p.Details?.ChapterId == null && p.Chapter == r.Chapter), "missing", 404);
+                }
+                if (resolvedChapterId.HasValue)
+                    Require(original.Pages.Any(p => p.Details?.ChapterId == resolvedChapterId.Value), "book.state", 409);
+            }
+            else
+            {
+                Require(!r.ChapterId.HasValue, "missing", 404);
+            }
+        }
+
+        var photoPool = orderedPhotoIds is { Length: > 0 }
+            ? orderedPhotoIds
+            : selected.SelectMany(m => m.Photos.OrderByDescending(p => p.AssetId == m.Primary).ThenBy(p => p.Position).Select(p => p.AssetId))
+                .Distinct().ToArray();
+
         var affected = false;
         foreach (var page in original.Pages)
         {
-            if (r.Change is "page" or "photos" && page.Id != r.Page || r.Change == "chapter" && page.Chapter != r.Chapter)
+            var match = r.Change switch
+            {
+                "page" or "photos" => page.Id == r.Page,
+                "chapter" => resolvedChapterId.HasValue
+                    ? page.Details?.ChapterId == resolvedChapterId.Value
+                    : page.Chapter == r.Chapter && page.Details?.ChapterId == null,
+                "layout" => page.Details?.CoverSide == null,
+                "theme" => true,
+                _ => false
+            };
+            if (!match)
             {
                 pages.Add(page);
                 continue;
             }
             affected = true;
-            if (r.Change == "theme") pages.Add(page with
+            if (r.Change == "theme")
             {
-                Background = colors.Background,
-                Elements = page.Elements.Select(e => e.Kind == "text" ? e with { Font = colors.Font, Color = colors.Text } : e).ToArray()
-            });
+                pages.Add(page with
+                {
+                    Background = colors.Background,
+                    Elements = page.Elements.Select(e => e.Kind is "text" or "date" && e.Style?.Locked != true
+                        ? e with { Font = colors.Font, Color = colors.Text } : e).ToArray()
+                });
+            }
             else if (r.Change == "photos")
             {
-                var pool = selected.SelectMany(m => m.Photos).Select(p => p.AssetId).Distinct().ToArray();
+                Require(photoPool.Length > 0, "media.unavailable", 404);
                 var index = 0;
                 pages.Add(page with
                 {
-                    Elements = page.Elements.Select(e => e.Kind == "photo" ?
-                    e with { Media = pool[index++ % pool.Length], SourceField = null } : e).ToArray()
+                    Elements = page.Elements.Select(e => e.Kind == "photo" && !e.Panorama && e.Style?.Locked != true
+                        ? e with { Media = photoPool[index++ % photoPool.Length], SourceField = null } : e).ToArray()
                 });
                 Require(index != 0, "media.unavailable", 409);
             }
             else
             {
-                // Reflow existing elements and keep every identity, link and piece of authored content.
-                var movable = page.Elements.Where(e => e.Kind is "photo" or "text" or "date").ToArray();
-                var cols = style == "compact" && movable.Length > 1 ? 2 : 1;
+                // Reflow unlocked non-panorama photo/text/date elements while preserving IDs,
+                // links, notes, audio, video, QR codes, locked elements, panoramas and spread alignment.
+                var movable = page.Elements.Where(e => !e.Panorama && e.Style?.Locked != true && e.Kind is "photo" or "text" or "date").ToArray();
+                var cols = style switch
+                {
+                    "compact" when movable.Length > 1 => 2,
+                    "balanced" when movable.Length > 3 => 2,
+                    _ => 1
+                };
+                var margin = style == "photoFirst" ? 0.03 : style == "storyFirst" ? 0.07 : 0.05;
+                var usableW = page.Width * (1 - 2 * margin);
+                var usableH = page.Height * (1 - 2 * margin);
                 var rows = Math.Max(1, (movable.Length + cols - 1) / cols);
-                var w = page.Width * .9 / cols;
-                var h = page.Height * .9 / rows;
+                var w = usableW / cols;
+                var h = usableH / rows;
                 var index = 0;
                 pages.Add(page with
                 {
                     Elements = page.Elements.Select(e =>
-                {
-                    if (!movable.Contains(e)) return e;
-                    var i = index++;
-                    return e with { X = page.Width * .05 + i % cols * w, Y = page.Height * .05 + i / cols * h, Width = w * .95, Height = h * .95 };
-                }).ToArray()
+                    {
+                        if (!movable.Contains(e)) return e;
+                        var i = index++;
+                        return e with
+                        {
+                            X = page.Width * margin + i % cols * w,
+                            Y = page.Height * margin + i / cols * h,
+                            Width = w * .95,
+                            Height = h * .95
+                        };
+                    }).ToArray()
                 });
             }
         }

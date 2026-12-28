@@ -9,17 +9,23 @@ using OurChapter.Infrastructure.Persistence;
 using OurChapter.Domain;
 namespace OurChapter.Api;
 
-public sealed record Subscription(Guid User, Guid Session, Guid Space, Guid Book, bool Memory = false);
+public sealed record Subscription(Guid User, Guid Session, Guid Space, Guid Book, bool Memory = false, string? Name = null);
+public sealed record MediaSync(Guid SessionId, bool HostOptIn, bool GuestOptIn, int Sequence, Guid? Page, Guid? Element,
+    string State, double Position, Guid? UpdatedBy, DateTimeOffset At);
+public sealed record MediaSyncView(Guid Session, bool OptedIn, bool PartnerOptedIn, bool Active, int Sequence,
+    Guid? Page, Guid? Element, string State, double Position, Guid? UpdatedBy, DateTimeOffset At);
+
 public sealed class Presence
 {
     internal ConcurrentDictionary<(Guid Space, Guid Book), Reading> Rooms { get; } = new();
+    internal ConcurrentDictionary<(Guid Space, Guid Book), MediaSync> Media { get; } = new();
     internal ConcurrentDictionary<string, Pointer> Pointers { get; } = new();
     public Guid Instance { get; } = Guid.NewGuid();
     public ConcurrentDictionary<string, (int Version, int People)> Seen { get; } = new();
     public ConcurrentDictionary<string, Subscription> Active { get; } = new();
 }
 
-public sealed record Pointer(Guid Page, Guid? Element, double X, double Y, DateTimeOffset At);
+public sealed record Pointer(Guid Page, Guid? Element, double X, double Y, DateTimeOffset At, string? Author = null);
 public sealed record ReadingView(Reading Room, bool Host, bool Controls);
 
 public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, Presence presence, LiveChanges updates, IBookPageReader pageReader, TimeProvider clock) : Hub
@@ -92,6 +98,8 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         var version = memory
             ? await db.Memories.Where(x => x.SpaceId == actor.Space && x.Id == book && x.Deleted == null).Select(x => x.Version).SingleAsync(Context.ConnectionAborted)
             : await db.Books.Where(x => x.SpaceId == actor.Space && x.Id == book && x.Deleted == null).Select(x => x.Version).SingleAsync(Context.ConnectionAborted);
+        var displayName = await db.Users.AsNoTracking().Where(u => u.Id == user && !u.ErasureRequested)
+            .Select(u => u.DisplayName).SingleOrDefaultAsync(Context.ConnectionAborted);
         db.Add(new LiveMember
         {
             Instance = presence.Instance,
@@ -105,7 +113,7 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         });
         await db.SaveChangesAsync(Context.ConnectionAborted);
         presence.Seen[Context.ConnectionId] = (version, 0);
-        var current = new Subscription(user, session, actor.Space, book, memory);
+        var current = new Subscription(user, session, actor.Space, book, memory, string.IsNullOrWhiteSpace(displayName) ? null : displayName);
         presence.Active[Context.ConnectionId] = current;
         return await updates.Joined(current, Context.ConnectionAborted);
     }
@@ -125,10 +133,49 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         var now = clock.GetUtcNow();
         if (x is >= 0 and <= 1 && y is >= 0 and <= 1 &&
             (!presence.Pointers.TryGetValue(Context.ConnectionId, out var last) || last.At.AddMilliseconds(200) < now))
-            presence.Pointers[Context.ConnectionId] = new(page, element, x, y, now);
+        {
+            var next = new Pointer(page, element, x, y, now, member.Name);
+            presence.Pointers[Context.ConnectionId] = next;
+            await updates.PushPointer(member, next, Context.ConnectionAborted);
+        }
         return presence.Pointers.Where(p => p.Value.At.AddSeconds(5) > now && presence.Active.TryGetValue(p.Key, out var other)
             && other.Space == member.Space && other.Book == member.Book && !other.Memory && other.User != member.User)
             .OrderByDescending(p => p.Value.At).Select(p => p.Value).FirstOrDefault();
+    }
+
+    private async Task<Reading?> ResolveRoom(Subscription member, DateTimeOffset now, CancellationToken ct)
+    {
+        var key = (member.Space, member.Book);
+        foreach (var stale in presence.Rooms.Where(p => p.Value.Until <= now))
+        {
+            presence.Rooms.TryRemove(stale);
+            presence.Media.TryRemove(stale.Key, out _);
+        }
+        if (presence.Rooms.TryGetValue(key, out var room))
+        {
+            if (room.Until > now) return room;
+            presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
+            presence.Media.TryRemove(key, out _);
+        }
+        var stored = await db.ReadingRooms.AsNoTracking()
+            .SingleOrDefaultAsync(r => r.SpaceId == member.Space && r.BookId == member.Book, ct);
+        if (stored == null) return null;
+        if (stored.Until <= now)
+        {
+            await db.ReadingRooms.Where(r => r.SpaceId == member.Space && r.BookId == member.Book && r.Until <= now).ExecuteDeleteAsync(ct);
+            return null;
+        }
+        // Revalidate current membership, authorization and edition page anchor on process restart recovery.
+        var membersValid = await db.Members.AsNoTracking()
+            .CountAsync(m => m.SpaceId == member.Space && (m.UserId == stored.HostUserId || m.UserId == stored.GuestUserId), ct) == 2;
+        if (!membersValid || await pageReader.Find(member.Book, stored.PageId, stored.Revision, ct) == null)
+        {
+            await db.ReadingRooms.Where(r => r.SpaceId == member.Space && r.BookId == member.Book).ExecuteDeleteAsync(ct);
+            return null;
+        }
+        var recovered = stored.ToReading();
+        presence.Rooms[key] = recovered;
+        return recovered;
     }
 
     public async Task<ReadingView?> ReadTogether(string action, Guid? session, int revision, Guid? page, int sequence)
@@ -137,8 +184,7 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         var key = (member.Space, member.Book);
         var ct = Context.ConnectionAborted;
         var now = clock.GetUtcNow();
-        foreach (var stale in presence.Rooms.Where(p => p.Value.Until <= now)) presence.Rooms.TryRemove(stale);
-        presence.Rooms.TryGetValue(key, out var room);
+        var room = await ResolveRoom(member, now, ct);
         if (room != null && (room.Host != member.User && room.Guest != member.User || room.Until <= now))
             throw new HubException("denied");
         if (action != "state")
@@ -156,14 +202,32 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
                 if (!guest.HasValue) throw new HubException("denied");
                 room = new(Guid.NewGuid(), member.User, guest.Value, revision, page.Value, now.AddMinutes(5), member.User);
                 if (!presence.Rooms.TryAdd(key, room)) throw new HubException("conflict");
+                presence.Media.TryRemove(key, out _);
+                var persisted = await db.ReadingRooms.SingleOrDefaultAsync(r => r.SpaceId == member.Space && r.BookId == member.Book, ct);
+                if (persisted != null)
+                {
+                    if (persisted.Until > now)
+                    {
+                        presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
+                        throw new HubException("conflict");
+                    }
+                    persisted.Apply(room);
+                }
+                else
+                {
+                    var row = new ReadingRoom { SpaceId = member.Space, BookId = member.Book };
+                    row.Apply(room);
+                    db.ReadingRooms.Add(row);
+                }
                 db.Notices.Add(new Notice { UserId = guest.Value, SpaceId = member.Space, Resource = member.Book,
-                    Kind = "book", Source = room.Id, At = now });
+                    Kind = "reading", Source = room.Id, At = now });
                 try { await db.SaveChangesAsync(ct); }
                 catch
                 {
                     presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
                     throw;
                 }
+                await updates.PushReading(member.Space, member.Book, room, ct);
             }
             else
             {
@@ -172,12 +236,93 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
                 if (next == null)
                 {
                     if (!presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room))) throw new HubException("conflict");
+                    presence.Media.TryRemove(key, out _);
+                    await db.ReadingRooms.Where(r => r.SpaceId == member.Space && r.BookId == member.Book && r.SessionId == room.Id).ExecuteDeleteAsync(ct);
+                    await updates.PushReading(member.Space, member.Book, null, ct);
+                    await updates.PushReadingMedia(member.Space, member.Book, null, null, ct);
                 }
-                else if (!presence.Rooms.TryUpdate(key, next, room)) throw new HubException("conflict");
+                else
+                {
+                    var persisted = await db.ReadingRooms.SingleOrDefaultAsync(r => r.SpaceId == member.Space && r.BookId == member.Book && r.SessionId == room.Id, ct);
+                    if (persisted == null || persisted.Sequence != sequence)
+                    {
+                        presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
+                        throw new HubException("conflict");
+                    }
+                    persisted.Apply(next);
+                    try { await db.SaveChangesAsync(ct); }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        presence.Rooms.TryRemove(new KeyValuePair<(Guid, Guid), Reading>(key, room));
+                        throw new HubException("conflict");
+                    }
+                    if (!presence.Rooms.TryUpdate(key, next, room))
+                        presence.Rooms[key] = next;
+                    await updates.PushReading(member.Space, member.Book, next, ct);
+                }
                 room = next;
             }
         }
         return room == null ? null : new(room, room.Host == member.User, room.Controller == member.User);
+    }
+
+    private static MediaSyncView ProjectMedia(Reading room, MediaSync sync, Guid user)
+    {
+        var isHost = room.Host == user;
+        var optedIn = isHost ? sync.HostOptIn : sync.GuestOptIn;
+        var partnerOptedIn = isHost ? sync.GuestOptIn : sync.HostOptIn;
+        return new(sync.SessionId, optedIn, partnerOptedIn, sync.HostOptIn && sync.GuestOptIn,
+            sync.Sequence, sync.Page, sync.Element, sync.State, sync.Position, sync.UpdatedBy, sync.At);
+    }
+
+    public async Task<MediaSyncView?> ReadMedia(string action, Guid session, int sequence, Guid? page = null, Guid? element = null, double? position = null)
+    {
+        var member = await AuthorizedBook();
+        var key = (member.Space, member.Book);
+        var ct = Context.ConnectionAborted;
+        var now = clock.GetUtcNow();
+        var room = await ResolveRoom(member, now, ct);
+        if (room == null || !room.Joined || room.Id != session || room.Until <= now ||
+            room.Host != member.User && room.Guest != member.User)
+            throw new HubException("denied");
+
+        var current = presence.Media.GetOrAdd(key, _ => new MediaSync(room.Id, false, false, 0, null, null, "paused", 0, null, now));
+        if (current.SessionId != room.Id)
+        {
+            current = new MediaSync(room.Id, false, false, 0, null, null, "paused", 0, null, now);
+            presence.Media[key] = current;
+        }
+        if (action == "state") return ProjectMedia(room, current, member.User);
+
+        var isHost = room.Host == member.User;
+        MediaSync next;
+        if (action is "optin" or "optout")
+        {
+            var enable = action == "optin";
+            next = isHost
+                ? current with { HostOptIn = enable, Sequence = current.Sequence + 1, State = enable ? current.State : "paused", UpdatedBy = member.User, At = now }
+                : current with { GuestOptIn = enable, Sequence = current.Sequence + 1, State = enable ? current.State : "paused", UpdatedBy = member.User, At = now };
+        }
+        else if (action is "play" or "pause" or "seek")
+        {
+            if (!current.HostOptIn || !current.GuestOptIn) throw new HubException("denied");
+            if (sequence != current.Sequence) throw new HubException("conflict");
+            if (!page.HasValue || !element.HasValue) throw new HubException("denied");
+            var pos = position ?? current.Position;
+            if (double.IsNaN(pos) || double.IsInfinity(pos) || pos < 0 || pos > 86400) throw new HubException("denied");
+            var canvas = await pageReader.Find(member.Book, page.Value, room.Revision, ct);
+            if (canvas == null) throw new HubException("denied");
+            var eligible = (element.Value == canvas.Id && canvas.Audio.HasValue) ||
+                canvas.Elements.Any(e => e.Id == element.Value && e.Kind is "audio" or "video" && e.Style?.Hidden != true && e.Media.HasValue);
+            if (!eligible) throw new HubException("denied");
+            var nextState = action == "play" ? "playing" : action == "pause" ? "paused" : current.State;
+            next = current with { Sequence = current.Sequence + 1, Page = page, Element = element, State = nextState, Position = pos, UpdatedBy = member.User, At = now };
+        }
+        else throw new HubException("denied");
+
+        if (!presence.Media.TryUpdate(key, next, current)) throw new HubException("conflict");
+        await updates.PushReadingMedia(member.Space, member.Book, room, next, ct);
+        return ProjectMedia(room, next, member.User);
     }
 
     private async Task Leave()
@@ -186,6 +331,21 @@ public sealed class BookHub(Access access, Actor actor, OurChapterDbContext db, 
         if (!presence.Active.TryRemove(Context.ConnectionId, out var prior)) return;
         presence.Seen.TryRemove(Context.ConnectionId, out _);
         await db.Set<LiveMember>().Where(x => x.Instance == presence.Instance && x.Connection == Context.ConnectionId).ExecuteDeleteAsync();
+        var hasSiblingConnection = presence.Active.Values.Any(s => s.Space == prior.Space && s.Book == prior.Book && s.User == prior.User && s.Memory == prior.Memory);
+        if (!prior.Memory && !hasSiblingConnection)
+        {
+            var key = (prior.Space, prior.Book);
+            if (presence.Rooms.TryGetValue(key, out var room) && presence.Media.TryGetValue(key, out var media) && media.SessionId == room.Id)
+            {
+                var updated = room.Host == prior.User
+                    ? media with { HostOptIn = false, State = "paused", Sequence = media.Sequence + 1, At = clock.GetUtcNow() }
+                    : room.Guest == prior.User
+                        ? media with { GuestOptIn = false, State = "paused", Sequence = media.Sequence + 1, At = clock.GetUtcNow() }
+                        : media;
+                if (updated != media && presence.Media.TryUpdate(key, updated, media))
+                    await updates.PushReadingMedia(prior.Space, prior.Book, room, updated, CancellationToken.None);
+            }
+        }
         await updates.Publish(new(prior.Space, prior.Book, 0, "left"), CancellationToken.None);
     }
     public override async Task OnDisconnectedAsync(Exception? exception)
@@ -200,6 +360,65 @@ public sealed class LiveChanges(Presence presence, IHubContext<BookHub> hub, ISe
     public Task Publish(Changed change, CancellationToken ct) => Send(change, ct);
     public Task<int> Joined(Subscription current, CancellationToken ct) =>
         Send(new(current.Space, current.Book, 0, "joined"), ct);
+
+    internal async Task PushPointer(Subscription sender, Pointer pointer, CancellationToken ct)
+    {
+        foreach (var (client, subscription) in presence.Active)
+        {
+            if (subscription.Memory || subscription.Book != sender.Book || subscription.Space != sender.Space || subscription.User == sender.User) continue;
+            await using var scope = scopes.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            if (await sp.GetRequiredService<Access>().Bind(subscription.User, subscription.Session, ct)
+                && sp.GetRequiredService<Actor>().Tenant == sender.Space
+                && await Application.Publishing.Publishing.Available(sp.GetRequiredService<OurChapterDbContext>(), sender.Space, "book", sender.Book, ct))
+                await hub.Clients.Client(client).SendAsync("pointer", sender.Book, pointer, ct);
+            else presence.Active.TryRemove(new KeyValuePair<string, Subscription>(client, subscription));
+        }
+    }
+
+    internal async Task PushReading(Guid space, Guid book, Reading? room, CancellationToken ct)
+    {
+        foreach (var (client, subscription) in presence.Active)
+        {
+            if (subscription.Memory || subscription.Book != book || subscription.Space != space) continue;
+            await using var scope = scopes.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            if (await sp.GetRequiredService<Access>().Bind(subscription.User, subscription.Session, ct)
+                && sp.GetRequiredService<Actor>().Tenant == space
+                && await Application.Publishing.Publishing.Available(sp.GetRequiredService<OurChapterDbContext>(), space, "book", book, ct))
+            {
+                var view = room == null ? null : new ReadingView(room, room.Host == subscription.User, room.Controller == subscription.User);
+                await hub.Clients.Client(client).SendAsync("reading", book, view, ct);
+            }
+            else presence.Active.TryRemove(new KeyValuePair<string, Subscription>(client, subscription));
+        }
+    }
+
+    internal async Task PushReadingMedia(Guid space, Guid book, Reading? room, MediaSync? sync, CancellationToken ct)
+    {
+        foreach (var (client, subscription) in presence.Active)
+        {
+            if (subscription.Memory || subscription.Book != book || subscription.Space != space) continue;
+            await using var scope = scopes.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            if (await sp.GetRequiredService<Access>().Bind(subscription.User, subscription.Session, ct)
+                && sp.GetRequiredService<Actor>().Tenant == space
+                && await Application.Publishing.Publishing.Available(sp.GetRequiredService<OurChapterDbContext>(), space, "book", book, ct))
+            {
+                MediaSyncView? view = null;
+                if (room != null && sync != null)
+                {
+                    var isHost = room.Host == subscription.User;
+                    var optedIn = isHost ? sync.HostOptIn : sync.GuestOptIn;
+                    var partnerOptedIn = isHost ? sync.GuestOptIn : sync.HostOptIn;
+                    view = new(sync.SessionId, optedIn, partnerOptedIn, sync.HostOptIn && sync.GuestOptIn,
+                        sync.Sequence, sync.Page, sync.Element, sync.State, sync.Position, sync.UpdatedBy, sync.At);
+                }
+                await hub.Clients.Client(client).SendAsync("readingMedia", book, view, ct);
+            }
+            else presence.Active.TryRemove(new KeyValuePair<string, Subscription>(client, subscription));
+        }
+    }
 
     private async Task<int> Send(Changed change, CancellationToken ct)
     {
