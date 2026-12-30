@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using OurChapter.Application.Library;
+using OurChapter.Infrastructure.Options;
 namespace OurChapter.Infrastructure.Media;
 
 // FFmpeg, Chromium and backup jobs require a private mounted workspace.
@@ -12,9 +13,21 @@ public interface IPrivateVolume : IObjects
     void Promote(Guid temporary, Guid target, string variant);
 }
 
-public sealed class PrivateStorage(IConfiguration config) : IPrivateVolume
+public sealed class PrivateStorage : IPrivateVolume
 {
-    public string Root => Path.GetFullPath(config["Storage:Root"] ?? throw new InvalidOperationException("Set Storage:Root"));
+    private readonly Func<string> resolveRoot;
+
+    public PrivateStorage(DeploymentPaths paths)
+    {
+        resolveRoot = () => paths.StorageRoot ?? throw new InvalidOperationException("Set Storage:Root");
+    }
+
+    public PrivateStorage(IConfiguration config)
+    {
+        resolveRoot = () => Path.GetFullPath(config["Storage:Root"] ?? throw new InvalidOperationException("Set Storage:Root"));
+    }
+
+    public string Root => resolveRoot();
     public string FilePath(Guid key, string variant)
     {
         if (variant is not ("original" or "small" or "preview" or "part" or "thumb" or "sample" or "play" or "print" or "zip" or "pdf" or "tmp" or "render"))

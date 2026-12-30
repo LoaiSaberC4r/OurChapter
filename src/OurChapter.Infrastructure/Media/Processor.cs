@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using OurChapter.Application.Library;
 using OurChapter.Infrastructure.Options;
 
@@ -13,7 +15,8 @@ public sealed class Processor(
     TimeProvider time,
     StorageLimits limits,
     MediaToolOptions tools,
-    WorkerOptions workerOptions) : StagedJob(files)
+    WorkerOptions workerOptions,
+    ILogger<Processor> logger) : StagedJob(files)
 {
     private sealed record Metadata(int Width, int Height, string Digest, double? Seconds, DateTimeOffset? Captured);
     private MediaDetails? details;
@@ -65,7 +68,7 @@ public sealed class Processor(
             var threads = workerOptions.EffectiveFfmpegThreads.ToString(CultureInfo.InvariantCulture);
             var ffmpeg = tools.ResolveFfmpeg();
             var ffprobe = tools.ResolveFfprobe();
-            var workingDir = ResolveWorkingDirectory(tools, Files.Root);
+            var workingDir = ResolveWorkingDirectory(tools, Files.Root, logger);
             var probeTimeout = TimeSpan.FromSeconds(workerOptions.FfprobeTimeoutSeconds);
             var ffmpegTimeout = TimeSpan.FromSeconds(workerOptions.FfmpegTimeoutSeconds);
 
@@ -82,7 +85,7 @@ public sealed class Processor(
                 _ => "mov"
             };
             string[] source = ["-v", "error", "-max_alloc", "134217728", "-protocol_whitelist", "file", "-f", format, "-i", path];
-            using var metadata = JsonDocument.Parse(await Execute(ffprobe, [.. source, "-show_entries", "stream=codec_type,width,height,codec_name,sample_rate,channels,avg_frame_rate:format=duration,bit_rate:format_tags=creation_time", "-of", "json"], ct, probeTimeout, workingDir));
+            using var metadata = JsonDocument.Parse(await Execute(ffprobe, [.. source, "-show_entries", "stream=codec_type,width,height,codec_name,sample_rate,channels,avg_frame_rate:format=duration,bit_rate:format_tags=creation_time", "-of", "json"], ct, probeTimeout, workingDir, "ffprobe", logger));
             var audio = asset.Kind == "audio";
             var stream = metadata.RootElement.GetProperty("streams").EnumerateArray().First(x => x.GetProperty("codec_type").GetString() == (audio ? "audio" : "video"));
             var properties = metadata.RootElement.GetProperty("format");
@@ -104,21 +107,21 @@ public sealed class Processor(
             details = Inspection.Metadata(metadata.RootElement, path, asset.Kind, time.GetUtcNow());
             var variant = audio ? "sample" : "thumb";
             string[] output = audio ? ["-vn", "-t", "30", "-f", "mp3"] : ["-frames:v", "1", "-vf", Inspection.Scale(limits.Thumbnail), "-c:v", "mjpeg", "-f", "image2"];
-            await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", .. output, Files.FilePath(Stage(variant), "tmp")], ct, ffmpegTimeout, workingDir);
+            await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", .. output, Files.FilePath(Stage(variant), "tmp")], ct, ffmpegTimeout, workingDir, "ffmpeg", logger);
             if (!audio)
             {
-                if (asset.Kind == "photo") imageHash = await Inspection.Hash(source, Files, tools, workerOptions, ct);
+                if (asset.Kind == "photo") imageHash = await Inspection.Hash(source, Files, tools, workerOptions, ct, logger);
                 foreach (var (name, size) in new[] { ("small", limits.Small), ("preview", limits.Preview) })
                 {
                     if (Math.Max(width, height) <= (name == "small" ? limits.Small : limits.Thumbnail)) continue;
                     await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", "-frames:v", "1",
-                        "-vf", Inspection.Scale(size), "-c:v", "mjpeg", "-f", "image2", Files.FilePath(Stage(name), "tmp")], ct, ffmpegTimeout, workingDir);
+                        "-vf", Inspection.Scale(size), "-c:v", "mjpeg", "-f", "image2", Files.FilePath(Stage(name), "tmp")], ct, ffmpegTimeout, workingDir, "ffmpeg", logger);
                 }
             }
             if (asset.Mime == "image/heic")
             {
                 await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", "-frames:v", "1", "-q:v", "2", "-c:v", "mjpeg",
-                    "-f", "image2", Files.FilePath(Stage("print"), "tmp")], ct, ffmpegTimeout, workingDir);
+                    "-f", "image2", Files.FilePath(Stage("print"), "tmp")], ct, ffmpegTimeout, workingDir, "ffmpeg", logger);
             }
             if (asset.Kind is "audio" or "video")
             {
@@ -128,7 +131,7 @@ public sealed class Processor(
                     ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-threads", threads,
                      "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "48", "-c:a", "aac",
                      "-movflags", "+frag_keyframe+empty_moov+default_base_moof+dash+global_sidx", "-f", "mp4"];
-                await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", .. play, Files.FilePath(Stage("play"), "tmp")], ct, ffmpegTimeout, workingDir);
+                await Execute(ffmpeg, ["-nostdin", "-threads", threads, .. source, "-map_metadata", "-1", .. play, Files.FilePath(Stage("play"), "tmp")], ct, ffmpegTimeout, workingDir, "ffmpeg", logger);
             }
         }
         result = new(width, height, digest, seconds, captured);
@@ -192,19 +195,51 @@ public sealed class Processor(
         _ => false
     };
 
-    internal static string ResolveWorkingDirectory(MediaToolOptions tools, string storageRoot)
+    internal static string ResolveWorkingDirectory(MediaToolOptions tools, string storageRoot, ILogger? logger = null)
     {
         var dir = !string.IsNullOrWhiteSpace(tools.WorkingDirectory)
             ? Path.GetFullPath(tools.WorkingDirectory)
             : Path.GetFullPath(storageRoot);
-        Directory.CreateDirectory(dir);
-        return dir;
+        try
+        {
+            if (!Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+            return dir;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            logger?.LogWarning(
+                "External tool working directory is unavailable ({ErrorType}).",
+                ex.GetType().Name);
+            throw new InvalidOperationException("External tool working directory is unavailable.", ex);
+        }
     }
 
-    internal static async Task<string> Execute(string executable, string[] args, CancellationToken ct, TimeSpan? timeout = null, string? workingDirectory = null)
+    internal static async Task<string> Execute(
+        string executable,
+        string[] args,
+        CancellationToken ct,
+        TimeSpan? timeout = null,
+        string? workingDirectory = null,
+        string? toolName = null,
+        ILogger? logger = null)
     {
+        var effectiveTool = string.IsNullOrWhiteSpace(toolName)
+            ? Path.GetFileNameWithoutExtension(executable)
+            : toolName;
+
+        if (PortablePathResolver.IsFilesystemPath(executable) && !File.Exists(executable))
+        {
+            logger?.LogWarning(
+                "External tool {Tool} is unavailable because the configured executable was not found.",
+                effectiveTool);
+            throw new InvalidOperationException(
+                $"External tool '{effectiveTool}' is unavailable because the configured executable was not found.");
+        }
+
+        var effectiveTimeout = timeout ?? TimeSpan.FromSeconds(300);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(300));
+        limit.CancelAfter(effectiveTimeout);
         var info = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
@@ -214,25 +249,65 @@ public sealed class Processor(
         };
         if (!string.IsNullOrWhiteSpace(workingDirectory)) info.WorkingDirectory = workingDirectory;
         foreach (var arg in args) info.ArgumentList.Add(arg);
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start media tool.");
-        using var registration = limit.Token.Register(() =>
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch { }
-        });
+
+        Process process;
         try
         {
-            var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
-            var text = await process.StandardOutput.ReadToEndAsync(limit.Token);
-            await process.WaitForExitAsync(limit.Token);
-            await errors;
-            Require(process.ExitCode == 0, "media.codec");
-            return text;
+            process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start external tool '{effectiveTool}'.");
         }
-        finally
+        catch (Win32Exception ex)
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch { }
+            logger?.LogWarning(
+                "External tool {Tool} could not be launched (Win32Error={NativeErrorCode}).",
+                effectiveTool,
+                ex.NativeErrorCode);
+            throw new InvalidOperationException($"External tool '{effectiveTool}' could not be launched.", ex);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            logger?.LogWarning(
+                "External tool {Tool} could not be launched ({ErrorType}).",
+                effectiveTool,
+                ex.GetType().Name);
+            throw new InvalidOperationException($"External tool '{effectiveTool}' could not be launched.", ex);
+        }
+
+        using (process)
+        {
+            using var registration = limit.Token.Register(() =>
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch { }
+            });
+            try
+            {
+                var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
+                var text = await process.StandardOutput.ReadToEndAsync(limit.Token);
+                await process.WaitForExitAsync(limit.Token);
+                await errors;
+                if (process.ExitCode != 0)
+                {
+                    logger?.LogWarning(
+                        "External tool {Tool} exited with code {ExitCode}.",
+                        effectiveTool,
+                        process.ExitCode);
+                }
+                Require(process.ExitCode == 0, "media.codec");
+                return text;
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                logger?.LogWarning(
+                    "External tool {Tool} timed out after {TimeoutSeconds}s.",
+                    effectiveTool,
+                    effectiveTimeout.TotalSeconds);
+                throw;
+            }
+            finally
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch { }
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
 using OurChapter.Application.Publishing;
 using OurChapter.Infrastructure.Media;
@@ -10,7 +11,8 @@ using static System.FormattableString;
 namespace OurChapter.Infrastructure.Publishing;
 
 public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateVolume files, IConfiguration config, IQrEncoder encoder,
-    Application.Library.StorageLimits limits, MediaToolOptions tools, WorkerOptions workerOptions, Application.Library.IStorageCapacity capacity)
+    Application.Library.StorageLimits limits, MediaToolOptions tools, WorkerOptions workerOptions, Application.Library.IStorageCapacity capacity,
+    ILogger<PrintRenderer> logger)
 {
     private static readonly System.Diagnostics.DiagnosticListener Phases = new("OurChapter.Print");
 
@@ -145,9 +147,16 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         int number = 0, batchPages = 0;
         long pixels = 0;
         var lowResource = workerOptions.Profile == HostingProfile.LowResource;
+        var chromiumPath = tools.ResolveChromium(config);
+        if (PortablePathResolver.IsFilesystemPath(chromiumPath) && !File.Exists(chromiumPath))
+        {
+            logger.LogWarning("External tool {Tool} is unavailable because the configured executable was not found.", "chromium");
+            throw new InvalidOperationException("External tool 'chromium' is unavailable because the configured executable was not found.");
+        }
+
         var launchOptions = new BrowserTypeLaunchOptions
         {
-            ExecutablePath = tools.ResolveChromium(config),
+            ExecutablePath = chromiumPath,
             ChromiumSandbox = true,
             Headless = true,
             Timeout = 60_000,
@@ -157,8 +166,28 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         };
         var maxBatchPages = lowResource ? 8 : 32;
         var maxBatchPixels = lowResource ? 16_000_000L : 48_000_000L;
-        using var runtime = await Playwright.CreateAsync();
-        await using var browser = await runtime.Chromium.LaunchAsync(launchOptions);
+        IPlaywright runtime;
+        IBrowser browser;
+        try
+        {
+            runtime = await Playwright.CreateAsync();
+            try
+            {
+                browser = await runtime.Chromium.LaunchAsync(launchOptions);
+            }
+            catch
+            {
+                runtime.Dispose();
+                throw;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning("External tool {Tool} failed to launch ({ErrorType}).", "chromium", ex.GetType().Name);
+            throw;
+        }
+        using var ownedRuntime = runtime;
+        await using var ownedBrowser = browser;
         Mark("print.browser");
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         using var writer = new PdfDocumentBuilder(output, disposeStream: false);

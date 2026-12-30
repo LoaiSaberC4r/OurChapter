@@ -82,6 +82,11 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("Security:SigningKey", signingKey);
         builder.UseSetting("Storage:Root", Root);
         builder.UseSetting("Keys:Path", Path.Combine(scratch, "app-keys"));
+        builder.UseSetting("Keys:CertificatePath", "");
+        builder.UseSetting("Tools:FfmpegPath", "ffmpeg");
+        builder.UseSetting("Tools:FfprobePath", "ffprobe");
+        builder.UseSetting("Tools:ChromiumPath", "");
+        builder.UseSetting("Tools:WorkingDirectory", Path.Combine(scratch, "tmp"));
         builder.UseSetting("Worker:Mode", "Disabled");
         builder.UseSetting("EmailOutbox:Enabled", "false");
         builder.UseSetting("Smtp:User", "");

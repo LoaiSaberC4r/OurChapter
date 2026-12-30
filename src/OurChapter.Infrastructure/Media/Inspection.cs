@@ -1,8 +1,9 @@
-using MetadataExtractor;
-using MetadataExtractor.Formats.Exif;
-using OurChapter.Infrastructure.Options;
 using System.Globalization;
 using System.Text.Json;
+using MetadataExtractor;
+using MetadataExtractor.Formats.Exif;
+using Microsoft.Extensions.Logging;
+using OurChapter.Infrastructure.Options;
 namespace OurChapter.Infrastructure.Media;
 
 internal static class Inspection
@@ -13,16 +14,16 @@ internal static class Inspection
         return $"scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease";
     }
 
-    public static async Task<long> Hash(string[] source, IPrivateVolume files, MediaToolOptions tools, WorkerOptions workerOptions, CancellationToken ct)
+    public static async Task<long> Hash(string[] source, IPrivateVolume files, MediaToolOptions tools, WorkerOptions workerOptions, CancellationToken ct, ILogger? logger = null)
     {
         var key = Guid.NewGuid();
         try
         {
             var threads = workerOptions.EffectiveFfmpegThreads.ToString(CultureInfo.InvariantCulture);
-            var workingDir = Processor.ResolveWorkingDirectory(tools, files.Root);
+            var workingDir = Processor.ResolveWorkingDirectory(tools, files.Root, logger);
             await Processor.Execute(tools.ResolveFfmpeg(), ["-nostdin", "-threads", threads, .. source, "-frames:v", "1",
                 "-vf", "scale=9:8:flags=area,format=gray", "-f", "rawvideo", files.FilePath(key, "tmp")],
-                ct, TimeSpan.FromSeconds(workerOptions.FfmpegTimeoutSeconds), workingDir);
+                ct, TimeSpan.FromSeconds(workerOptions.FfmpegTimeoutSeconds), workingDir, "ffmpeg", logger);
             var pixels = await File.ReadAllBytesAsync(files.FilePath(key, "tmp"), ct);
             Require(pixels.Length == 72, "media.codec");
             long hash = 0;
