@@ -16,4 +16,11 @@
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="Microsoft.Playwright" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="OurChapter.IntegrationTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Persistence\Seeding\Data\CategoryArtwork\*.png"
+                      LogicalName="OurChapter.Infrastructure.CategoryArtwork.%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

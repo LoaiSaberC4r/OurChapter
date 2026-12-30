@@ -8,6 +8,11 @@ x-backend: &backend
   PublicOrigin:
   Worker__Mode: "${WORKER_MODE:-Standalone}"
   EmailOutbox__Enabled:
+  DatabaseInitialization__ApplyMigrationsOnStartup:
+  DatabaseInitialization__ApplySeedingOnStartup:
+  InitialAdmin__Email:
+  InitialAdmin__Password:
+  InitialAdmin__DisplayName:
   Smtp__Host:
   Smtp__From:
   Smtp__Port:

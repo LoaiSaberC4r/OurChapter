@@ -13,6 +13,7 @@ using OurChapter.Application.Email;
 using OurChapter.Application.Library;
 using OurChapter.Infrastructure.Email;
 using OurChapter.Infrastructure.Options;
+using OurChapter.Infrastructure.Persistence.Seeding;
 using Serilog;
 using Serilog.Events;
 
@@ -50,8 +51,20 @@ public static class Registration
         services.AddScoped<IStore>(sp => sp.GetRequiredService<OurChapterDbContext>());
         services.AddOptions<DatabaseInitializationOptions>()
             .Bind(config.GetSection(DatabaseInitializationOptions.SectionName));
+        services.AddOptions<InitialAdminOptions>()
+            .Bind(config.GetSection(InitialAdminOptions.SectionName));
         services.AddHostedService<DeploymentSecurity>();
-        if (!worker) services.AddHostedService<DatabaseInitializationHostedService>();
+        if (!worker)
+        {
+            services.AddScoped<InitialAdminSeeder>()
+                .AddScoped<DefaultCategorySeeder>()
+                .AddScoped<StudioCatalogSeeder>()
+                .AddScoped<FontSeeder>()
+                .AddScoped<SpaceThemeSeeder>()
+                .AddScoped<PlatformSettingsSeeder>()
+                .AddScoped<DatabaseSeeder>();
+            services.AddHostedService<DatabaseInitializationHostedService>();
+        }
 
         var protection = services.AddDataProtection().SetApplicationName("OurChapter");
         services.AddOptions<KeyManagementOptions>()

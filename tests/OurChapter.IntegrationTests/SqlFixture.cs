@@ -89,6 +89,7 @@ public sealed class SqlFixture : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("Tools:WorkingDirectory", Path.Combine(scratch, "tmp"));
         builder.UseSetting("Worker:Mode", "Disabled");
         builder.UseSetting("EmailOutbox:Enabled", "false");
+        builder.UseSetting("DatabaseInitialization:ApplySeedingOnStartup", "false");
         builder.UseSetting("Smtp:User", "");
         builder.UseSetting("Backup:Root", Path.Combine(scratch, "sets"));
         builder.UseSetting("Backup:Exchange", Path.Combine(scratch, "work"));

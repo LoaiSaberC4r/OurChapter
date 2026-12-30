@@ -2058,6 +2058,34 @@ namespace OurChapter.Infrastructure.Persistence.Migrations
                     b.ToTable("SavedSearches", "memories");
                 });
 
+            modelBuilder.Entity("OurChapter.Infrastructure.Persistence.SeedRecord", b =>
+                {
+                    b.Property<string>("Key")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTimeOffset>("AppliedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Group")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Metadata")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<Guid?>("TargetId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Key");
+
+                    b.HasIndex("Group");
+
+                    b.ToTable("DatabaseSeeds", "system");
+                });
+
             modelBuilder.Entity("OurChapter.Infrastructure.Persistence.Session", b =>
                 {
                     b.Property<Guid>("Id")

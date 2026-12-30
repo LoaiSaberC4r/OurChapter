@@ -27,6 +27,12 @@ One OurChapterDbContext uses SQL Server with Identity and explicit per-module co
 | 20261222130840 SearchProjection | Persisted normalized title, location, body and category name with a filtered tenant and title index |
 | 20261224115157 SearchAndRequestIntegrity | Request fingerprints for revisions and exports, normalized metadata and current book search lines |
 | 20261224115701 MaterializeMemoryKeys | Trigger-maintained title, location and body keys, with existing title index preserved |
+| 20261226085719 MediaLibraryCreatedIndex | Filtered descending created index for shared ready media library queries |
+| 20261226153841 MemoryCollaboration | Memory collaboration indexes and constraints |
+| 20261227124812 StudioEditions | Revision timestamps and shelf index for studio editions |
+| 20261227124936 ReadingPositions | Per-user per-edition reading bookmarks |
+| 20261227175624 BoundedPagesAndReadingRooms | Bounded `StorageVersion = 1` page tables (`books.BookPages`, `books.BookElementKeys`) and `collaboration.ReadingRooms` |
+| 20261230173410 DatabaseSeedingTracking | Durable seed execution and bootstrap identity tracking table `[system].[DatabaseSeeds]` (`Key`, `Group`, `TargetId`, `Metadata`, `AppliedAtUtc`) for idempotent automatic seeding without adding metadata columns to business tables |
 
 The new nullable request hashes distinguish old rows whose incoming payload cannot be reconstructed. Existing snapshots stay unchanged. A retry with an ambiguous pre-upgrade operation key receives 409. Reconcile the current resource before starting a new operation.
 
@@ -36,7 +42,7 @@ TenantPhotos narrows the asset kind to 20 characters. The known values are photo
 
 Unique normalized email, member user key, checked slots 1 and 2, filtered pending invitations, unique refresh digests, memory join keys, favorite uniqueness, revision and operation keys, approvals and job identity are enforced in SQL. The aggregate ensures that a memory has at least one category and exactly one primary from its associated photos. These cross-row cardinalities require the application write path. Shared content has no database cascade delete.
 
-Generate a reviewable script before applying an upgrade. EF reads the [API settings](../development/Runbook.md#native-hosts) directly. No production startup migration behavior is enabled.
+Generate a reviewable script before applying an upgrade when running with `DatabaseInitialization:ApplyMigrationsOnStartup = false`. EF reads the [API settings](../development/Runbook.md#native-hosts) directly. When `DatabaseInitialization:ApplyMigrationsOnStartup` is `true`, `OurChapter.Api` applies pending migrations on startup under a SQL Server `sp_getapplock` lock; `OurChapter.Worker` never runs automatic migrations or seeding.
 
 ```powershell
 dotnet ef migrations list --project src/OurChapter.Infrastructure --configuration Release --no-build --no-connect

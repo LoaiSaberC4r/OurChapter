@@ -1,5 +1,13 @@
 # OurChapter implementation progress
 
+## OC-MASTER-012 · Full Database Initialization, Automatic Seeding & Initial SuperAdmin Bootstrap
+
+- Branch `feature/oc-master-012-full-database-seeding` implements independent startup migration and automatic database seeding orchestration in `OurChapter.Infrastructure` (`DatabaseInitializationHostedService`, `DatabaseInitializationLock`, `DatabaseSeeder`, and six modular seeders) controlled through `appsettings.json` (`DatabaseInitialization` and `InitialAdmin`).
+- Adds forward migration `20261230173410_DatabaseSeedingTracking` creating `[system].[DatabaseSeeds]` for durable bootstrap identity and idempotent catalog reconciliation without adding metadata columns to business tables.
+- Provisions 1 dedicated initial SuperAdmin with all 14 permissions from the single authoritative `AdminPermissions.All` catalog (protecting existing ordinary accounts from accidental elevation) and 48 validated catalog entries: 20 bilingual default categories with 20 original embedded static PNG illustrations (`CatalogArtwork.Verify` verified, resolving `503 catalog.unavailable` on `POST /api/v1/space`), 16 Memory Book Studio starter items aligned 1:1 with `scripts/studio-catalog.sql`, 3 supported fonts (`sans-serif`, `serif`, `monospace`), 6 Couple Space themes, and 3 platform feature switches (`generation`, `import`, `bulk`, enabled by default matching existing absent behavior).
+- Enforces cross-process concurrency safety via SQL Server `sp_getapplock` (including `master` creation locking when a target database does not yet exist) and transactional per-group seeding with zero-write no-op restarts.
+- Verified Release build (`0` warnings/errors), Release publish, zero pending EF Core model changes, Domain (`21/21`), Application (`8/8`), Architecture (`9/9`), and all 7 essential SQL Server integration test scenarios (`ET-01` through `ET-07`, 10/10 cases including the 4-way configuration matrix) plus published-output initialization verification.
+
 ## OC-MASTER-008 · Phase 05 draft
 
 The [backend rehearsal and measurements](OC-MASTER-008.md) cover V2 scenes, generation, shelf and reading projections, private QR and print flows, plus the two migrations. This work remains open for page-level storage, recovery, collaboration, rendering and host verification.

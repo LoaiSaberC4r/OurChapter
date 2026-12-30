@@ -22,7 +22,7 @@ Get-DbContext -Context OurChapterDbContext
 Update-Database
 ```
 
-Use `Add-Migration NameOfChange` only when authoring an intentional schema change. Ordinary setup uses existing migrations. Press F5 with the `OurChapter.Api` launch profile. The API listens on HTTP 5188 and HTTPS 7188 and opens `/swagger` in Development. Check `/health/live`, `/health/ready`, `/swagger`, and Development `/openapi/v1.json`. When `DatabaseInitialization:ApplyMigrationsOnStartup` is `true`, the API applies pending EF Core migrations on startup before background workers start; when `false` or omitted, migrations are skipped.
+Use `Add-Migration NameOfChange` only when authoring an intentional schema change. Ordinary setup uses existing migrations. Press F5 with the `OurChapter.Api` launch profile. The API listens on HTTP 5188 and HTTPS 7188 and opens `/swagger` in Development. Check `/health/live`, `/health/ready`, `/swagger`, and Development `/openapi/v1.json`. When `DatabaseInitialization:ApplyMigrationsOnStartup` and/or `DatabaseInitialization:ApplySeedingOnStartup` are `true`, the API executes enabled migrations and seeding on startup under a SQL Server `sp_getapplock` lock before background workers start. The standalone worker (`OurChapter.Worker`) never runs automatic migrations or seeding.
 
 The CLI equivalents from the solution root are
 
@@ -66,9 +66,88 @@ The `ourchapter` project keeps `sqlserver-data`, `private` and `keys`. Container
 
 The non-root worker uses the [Playwright Docker guidance](https://playwright.dev/dotnet/docs/docker) for running Chromium with its sandbox. Only the worker uses the [upstream seccomp profile](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json), blob fddc05fb520affb145404e6f6f647ca96af8087d, in deploy/playwright-seccomp.json. It permits user namespace operations needed by the browser. See deploy/PLAYWRIGHT-LICENSE.txt. Review this development profile against the target host policy before any release. Do not disable the browser sandbox.
 
-## Local permission bootstrap
+## Automatic database initialization & seeding
 
-There is no default administrator or sign-up permission switch. For a test installation, register and verify the intended operator. An authorized database operator can assign individual permission claims to that account. This SQL is an example for a disposable local database. Bind @operatorId to the verified account GUID after checking its identity.
+Database initialization is owned exclusively by `OurChapter.Api` (`DatabaseInitializationHostedService`) and executes before any embedded background worker starts. Standalone workers never execute migrations or seeding.
+
+### Configuration switches (`appsettings.json`)
+
+```json
+{
+  "DatabaseInitialization": {
+    "ApplyMigrationsOnStartup": true,
+    "ApplySeedingOnStartup": true,
+    "Seeding": {
+      "Admin": true,
+      "DefaultCategories": true,
+      "StudioCatalog": true,
+      "Fonts": true,
+      "SpaceThemes": true,
+      "PlatformSettings": true
+    }
+  },
+  "InitialAdmin": {
+    "Email": "",
+    "Password": "",
+    "DisplayName": "OurChapter Admin"
+  }
+}
+```
+
+Both primary switches operate independently (and default to `false` when omitted in legacy configuration):
+
+| `ApplyMigrationsOnStartup` | `ApplySeedingOnStartup` | Behavior |
+|---|---|---|
+| `true` | `true` | Create database if missing, apply pending migrations, then execute enabled seeders (even when 0 migrations are pending) |
+| `true` | `false` | Apply pending migrations only; skip all seeders and do not require `InitialAdmin` credentials |
+| `false` | `true` | Confirm database exists and schema/migrations are up to date, then execute enabled seeders without applying migrations |
+| `false` | `false` | Skip automatic initialization completely (zero database queries or writes) |
+
+Disabling an individual switch under `DatabaseInitialization:Seeding` skips only that group without requiring its configuration and without deleting previously seeded data. Changes take effect on application restart without recompiling.
+
+### Execution order & concurrency protection
+
+1. Respect `RecoveryHold` (fails closed if `RecoveryHold` is `true`).
+2. Skip immediately if both primary switches are disabled (or migrations are disabled and all seed groups are disabled).
+3. Coordinate across multiple IIS worker processes / overlapping app-pool recycles using SQL Server `sp_getapplock` (`Exclusive`, `Session` owner, 60-second bounded timeout) on a dedicated non-pooled connection. If the target database does not exist yet and `ApplyMigrationsOnStartup` is `true`, a brief `master` lock (`OurChapter:DatabaseCreate:<DB>`) serializes EF Core database creation before acquiring `OurChapter:DatabaseInitialization` on the target database.
+4. Apply pending EF Core migrations when `ApplyMigrationsOnStartup` is `true`, or verify database reachability, zero pending migrations, and required schema tables when `ApplyMigrationsOnStartup` is `false`.
+5. Execute enabled seeders in deterministic dependency order, each inside an execution-strategy-compatible SQL transaction:
+   1. `Admin` (`InitialAdminSeeder`): provisions one dedicated initial SuperAdmin account (`EmailConfirmed = true`, active, no Couple Space, no verification mail) with all 14 permissions from `AdminPermissions.All` (including `permissions.manage`).
+   2. `DefaultCategories` (`DefaultCategorySeeder`): seeds 20 bilingual default categories (`Kind = "category"`), each with a distinct embedded 128x128 static PNG illustration validated through `CategoryStyle.Parse` and `CatalogArtwork.Verify`.
+   3. `StudioCatalog` (`StudioCatalogSeeder`): seeds the 16 Memory Book Studio starter items (6 themes, 6 templates, 1 frame, 1 decoration, 1 sticker, 1 background) sharing the exact stable IDs and definitions of `scripts/studio-catalog.sql`.
+   4. `Fonts` (`FontSeeder`): seeds 3 supported font catalog entries (`sans-serif`, `serif`, `monospace`).
+   5. `SpaceThemes` (`SpaceThemeSeeder`): seeds 6 Couple Space personalization themes (`Kind = "space-theme"`).
+   6. `PlatformSettings` (`PlatformSettingsSeeder`): seeds 3 feature switches (`generation`, `import`, `bulk`, all `enabled: true` matching current absent behavior).
+6. Record structured completion summary with counts and elapsed duration (never logging passwords, password hashes, connection strings, tokens, or base64 artwork).
+
+### Initial catalog counts & audit summary
+
+After fresh initialization with all groups enabled:
+
+- **Initial SuperAdmin**: `1` account with `14` permission claims (`accounts.manage`, `couples.read`, `platform.read`, `settings.manage`, `audit.read`, `support.manage`, `catalog.manage`, `jobs.retry`, `jobs.manage`, `storage.manage`, `backup.manage`, `permissions.manage`, `security.read`, `search.manage`).
+- **Catalog (`administration.Catalog`)**: `48` total published records (`20` Default Categories, `6` Book Templates, `6` Book Themes, `1` Frame, `1` Sticker, `1` Decoration, `1` Background, `3` Fonts, `6` Space Themes, `3` Platform Settings).
+- **Additional reference data audit**: Reviewing all 18 backend modules confirmed no other tables require initial reference rows; operational entities (ordinary users, Couple Spaces, memories, media, books, notifications, jobs, sessions) remain runtime/user-generated only.
+- **Durable tracking**: Migration `20261230173410_DatabaseSeedingTracking` adds `[system].[DatabaseSeeds]` so bootstrap identity and catalog reconciliation survive renames, edits, unpublishing, revocations, suspensions, and intentional deletions without adding metadata columns to business tables.
+
+### Fresh vs. existing databases & administrator conflict handling
+
+- **Fresh database**: Set `ConnectionStrings:Database`, set `InitialAdmin:Email` and `InitialAdmin:Password` (length `Security:MinPassword`..128, default 12–128 characters), keep `ApplyMigrationsOnStartup = true` and `ApplySeedingOnStartup = true`, and start the API.
+- **Existing database (with verified users and/or `scripts/studio-catalog.sql`)**: Configure a **distinct** `InitialAdmin:Email` that does not belong to any existing ordinary user. Startup applies pending migrations, creates the dedicated SuperAdmin without modifying existing users, reconciles existing `studio-catalog.sql` rows by stable ID (and equivalent rows by normalized name or setting key) without duplicating or overwriting them, and inserts only genuinely missing records.
+- **Existing administrator email conflict**: If `InitialAdmin:Email` matches an existing account prior to bootstrap completion, startup fails closed with a conflict error and never promotes or modifies that ordinary account. Choose a distinct email for the dedicated initial administrator or set `DatabaseInitialization:Seeding:Admin` to `false`.
+- **Preserving administrator edits**: Once recorded in `[system].[DatabaseSeeds]`, subsequent restarts never reset changed passwords, restore revoked permissions, reactivate suspended admins, recreate deleted admins, overwrite renamed/edited catalog records, or republish unpublished items. Changing `InitialAdmin:Email` after initial bootstrap logs a warning and does not create a second privileged account. If all default categories are intentionally unpublished, startup preserves that choice and logs a warning that `POST /api/v1/space` will return `503 catalog.unavailable`.
+- **Post-deployment hardening**: After first successful bootstrap, clear `InitialAdmin:Password` (and optionally `InitialAdmin:Email`) from `appsettings.json`, and disable `ApplySeedingOnStartup` and/or `ApplyMigrationsOnStartup` if you prefer explicit manual release execution.
+
+### Published assets, Arabic rendering fonts & adding future seed data
+
+- **Published resources**: All 20 default category PNGs live under `src/OurChapter.Infrastructure/Persistence/Seeding/Data/CategoryArtwork/` and are compiled into `OurChapter.Infrastructure.dll` as manifest embedded resources. No source repository files, external URLs, FFmpeg, Chromium, or working-directory paths are needed at runtime or after `dotnet publish`.
+- **Arabic PDF typography**: Seeded `font` catalog entries use the supported CSS generic families (`sans-serif`, `serif`, `monospace`). Windows IIS hosts must retain standard Arabic-capable Windows system fonts (`Arial`, `Tahoma`, `Segoe UI`, `Times New Roman`, or installed Noto Arabic), and Linux container hosts require `fonts-noto-core` so Chromium shapes Arabic glyphs cleanly during PDF export.
+- **Compatibility with `scripts/studio-catalog.sql`**: Standard deployments no longer require manual execution of `scripts/studio-catalog.sql`. The script remains preserved for manual SQL recovery workflows and stays 1:1 aligned with `StudioCatalogSeedData`.
+- **Adding future seed records safely**: Assign a new constant deterministic UUID and unique `SeedKey`, validate definitions through `CatalogSeedSupport.ValidateAndBuild` (never EF Core `HasData` for mutable catalog or admin rows), keep assets offline/embedded, and test both fresh and existing databases.
+- **Diagnosing failed initialization**: Initialization failures stop host startup and log structured errors (lock timeout, pending migrations with migrations disabled, invalid admin config, account conflict, or affected catalog `SeedKey`). Fix the configuration or schema and restart; completed migrations do not block retrying failed seeders.
+
+## Manual permission bootstrap (fallback when automatic admin seeding is disabled)
+
+When `DatabaseInitialization:ApplySeedingOnStartup` or `DatabaseInitialization:Seeding:Admin` is `false`, an authorized database operator can still grant individual permission claims to a verified account on a disposable database:
 
 ```sql
 INSERT INTO [identity].[AspNetUserClaims] ([UserId], [ClaimType], [ClaimValue])
@@ -79,11 +158,9 @@ AND NOT EXISTS (SELECT 1 FROM [identity].[AspNetUserClaims] WHERE UserId = @oper
 AND ClaimType = N'permission' AND ClaimValue = N'catalog.manage')
 ```
 
-Use the authorized POST /api/v1/admin/catalog endpoint with kind category and approved english and arabic names. No production category names or admin identities were assumed.
-
 ## SQL upgrades
 
-Generate and review the [idempotent SQL script](../database/Schema.md) for the intended release. Exercise it on a disposable restore before applying it with a separate migration account. Use a client that honors GO and enables quoted identifiers, for example ODBC sqlcmd with `-I -b -N -d <database> -i <script>` and trusted SQL server authentication. Stop on error. Use `-C` only for a disposable server with a self-signed certificate. Check the history table, constraints and application readiness afterwards. Neither service migrates automatically. Escrow and test recovery of the SQL Server TDE certificate and private key independently of database and object backups.
+For environments that disable `DatabaseInitialization:ApplyMigrationsOnStartup`, generate and review the [idempotent SQL script](../database/Schema.md) for the intended release. Exercise it on a disposable restore before applying it with a separate migration account. Use a client that honors GO and enables quoted identifiers, for example ODBC sqlcmd with `-I -b -N -d <database> -i <script>` and trusted SQL server authentication. Stop on error. Use `-C` only for a disposable server with a self-signed certificate. Check the history table, constraints and application readiness afterwards. Escrow and test recovery of the SQL Server TDE certificate and private key independently of database and object backups.
 
 ## Production startup safeguards
 

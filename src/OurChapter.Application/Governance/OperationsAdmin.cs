@@ -1,5 +1,29 @@
 namespace OurChapter.Application.Governance;
 
+public static class AdminPermissions
+{
+    public const string ClaimType = "permission";
+    public const string PermissionsManage = "permissions.manage";
+
+    public static readonly string[] All =
+    [
+        "accounts.manage",
+        "couples.read",
+        "platform.read",
+        "settings.manage",
+        "audit.read",
+        "support.manage",
+        "catalog.manage",
+        "jobs.retry",
+        "jobs.manage",
+        "storage.manage",
+        "backup.manage",
+        PermissionsManage,
+        "security.read",
+        "search.manage"
+    ];
+}
+
 public sealed record SecurityCount(string Event, int Occurrences);
 public sealed record JobView(Guid Id, string Kind, string State, int Attempts, int MaxAttempts, int Progress, string? Failure,
     DateTimeOffset? Created, DateTimeOffset? Started, DateTimeOffset? Completed, DateTimeOffset Due);
