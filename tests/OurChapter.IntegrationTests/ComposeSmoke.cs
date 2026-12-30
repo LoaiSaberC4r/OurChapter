@@ -34,6 +34,7 @@ public sealed partial class Flows
             start.Environment["MSSQL_SA_PASSWORD"] = connection.Password;
             start.Environment["Security__SigningKey"] = key;
             start.Environment["EmailOutbox__Enabled"] = "false";
+            start.Environment["DatabaseInitialization__ApplySeedingOnStartup"] = "false";
             start.Environment["COMPOSE_DISABLE_ENV_FILE"] = "1";
             start.Environment["WORKER_MODE"] = "Standalone";
             foreach (var arg in args) start.ArgumentList.Add(arg);
@@ -49,7 +50,7 @@ public sealed partial class Flows
         {
             string[] publish = service == "api" ? ["-p", "127.0.0.1::8080"] : [];
             string[] files = OperatingSystem.IsLinux() ? ["-f", "docker-compose.yml", "-f", "deploy/compose.test.yml"] : [];
-            var id = await Docker(["compose", .. files, "-p", project!, "run", "--rm", "-d", "--no-deps", "-e", "ConnectionStrings__Database", .. publish, service]);
+            var id = await Docker(["compose", .. files, "-p", project!, "run", "--rm", "-d", "--no-deps", "-e", "ConnectionStrings__Database", "-e", "DatabaseInitialization__ApplySeedingOnStartup=false", .. publish, service]);
             Assert.Matches("^[0-9a-f]{64}$", id);
             started.Add(id);
             return id;
