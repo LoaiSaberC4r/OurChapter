@@ -12,6 +12,7 @@ public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbCon
     public Guid? CurrentUser => actor?.User;
     public Guid? Tenant => actor?.Tenant;
     public DbSet<Job> Jobs => Set<Job>();
+    public DbSet<SeedRecord> SeedRecords => Set<SeedRecord>();
     public DbSet<EmailOutboxMessage> EmailOutboxMessages => Set<EmailOutboxMessage>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -90,6 +91,13 @@ public sealed partial class OurChapterDbContext(DbContextOptions<OurChapterDbCon
         jobs.Property(x => x.Kind).HasMaxLength(64);
         jobs.HasIndex(x => new { x.Kind, x.Target }).IsUnique();
         jobs.HasIndex(x => new { x.Done, x.Failed, x.Due });
+        var seeds = modelBuilder.Entity<SeedRecord>();
+        seeds.ToTable("DatabaseSeeds", "system");
+        seeds.HasKey(x => x.Key);
+        seeds.Property(x => x.Key).HasMaxLength(128);
+        seeds.Property(x => x.Group).HasMaxLength(64);
+        seeds.Property(x => x.Metadata).HasMaxLength(512);
+        seeds.HasIndex(x => x.Group);
         if (Database.IsSqlServer()) ConfigureProduct(modelBuilder);
 
         if (string.Equals(

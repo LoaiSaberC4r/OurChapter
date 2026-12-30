@@ -74,7 +74,7 @@ The values below are recommended deployment settings for a local Windows IIS env
 5. **Hosted SQL Server:** Confirm the assigned database quota, encryption, and backup capabilities. Use the DNS hostname covered by the server certificate. Keep database credentials out of Git.
 6. **Filesystem Permissions:** Confirm the IIS application pool identity has least-privilege permissions as listed in Section 7.
 
-## 4. Database Configuration & Migrations
+## 4. Database Configuration, Migrations & Automatic Seeding
 
 SQL Server Authentication is supported through `ConnectionStrings:Database`. Example local SQL Server Express connection string (placeholder only—configure actual credentials per environment during deployment):
 
@@ -82,8 +82,10 @@ SQL Server Authentication is supported through `ConnectionStrings:Database`. Exa
 Server=.\SQLEXPRESS;Database=OurChapter;User Id=OurChapterApp;Password=<CONFIGURED_PASSWORD>;Encrypt=True;TrustServerCertificate=True;
 ```
 
-- **Automatic Startup Migrations:** When `DatabaseInitialization:ApplyMigrationsOnStartup` is `true`, the API applies pending EF Core migrations automatically on startup before background workers start. The configured SQL login must have sufficient permissions on the target database (such as `db_owner`, or schema DDL/DML rights to create tables, indexes, and `__EFMigrationsHistory`).
-- **Startup Failure Behavior:** If SQL Server is unreachable, authentication fails, or migration execution fails while `ApplyMigrationsOnStartup` is `true`, startup fails closed and stops the host.
+- **Automatic Startup Migrations & Seeding:** Controlled independently via `DatabaseInitialization:ApplyMigrationsOnStartup`, `DatabaseInitialization:ApplySeedingOnStartup`, and per-group switches under `DatabaseInitialization:Seeding` (`Admin`, `DefaultCategories`, `StudioCatalog`, `Fonts`, `SpaceThemes`, `PlatformSettings`). The API host owns database initialization and runs it under SQL Server `sp_getapplock` coordination before the embedded background worker starts, making it safe across IIS Application Pool recycles and overlapping worker processes.
+- **Initial SuperAdmin Bootstrap (`InitialAdmin`):** Before the first startup with `Seeding:Admin = true`, configure a dedicated `InitialAdmin:Email`, strong `InitialAdmin:Password` (minimum 12 characters), and `InitialAdmin:DisplayName` in `appsettings.json`. Existing ordinary accounts are never promoted automatically (a matching email fails closed with a conflict error). After the initial administrator is provisioned, clear `InitialAdmin:Password` from `appsettings.json`; subsequent restarts preserve changed passwords, revoked permissions, suspensions, and catalog edits via `[system].[DatabaseSeeds]`.
+- **Automatic Starter Catalog (48 records):** When all catalog seed groups are enabled, startup automatically provisions 20 bilingual default categories (with embedded static PNG artwork inside `OurChapter.Infrastructure.dll`, resolving `503 catalog.unavailable` on `POST /api/v1/space`), all 16 Memory Book Studio starter entries (reconciling any pre-existing `scripts/studio-catalog.sql` rows by stable ID), 3 fonts, 6 space themes, and 3 platform feature switches (`generation`, `import`, `bulk`). No manual execution of `scripts/studio-catalog.sql` is required.
+- **Startup Failure Behavior:** If SQL Server is unreachable, authentication fails, schema is incompatible while `ApplyMigrationsOnStartup = false`, credentials are invalid on first bootstrap, or a seed group fails validation, startup fails closed and stops the host without logging sensitive credentials or base64 artwork. Fix configuration and restart to retry safely (even when zero migrations remain pending).
 - **Manual SQL Migration Script:** You can also disable startup migrations (`ApplyMigrationsOnStartup = false`) and apply an idempotent script (`migrate-ourchapter.sql`) via SSMS, `sqlcmd`, or MonsterASP.NET WebMSSQL:
 
 ```powershell

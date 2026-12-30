@@ -8,7 +8,7 @@ internal sealed class OperationsAdmin(OurChapterDbContext db, Actor actor, TimeP
     StorageMaintenance storage, Operations operations) : IOperationsAdmin
 {
     private Task<bool> Allowed(string grant, CancellationToken ct) => db.UserClaims.AnyAsync(c => c.UserId == actor.User &&
-        c.ClaimType == "permission" && c.ClaimValue == grant, ct);
+        c.ClaimType == AdminPermissions.ClaimType && c.ClaimValue == grant, ct);
 
     public async Task<List<JobView>> Jobs(Guid? id, string? kind, string? state, int offset, CancellationToken ct)
     {
@@ -37,10 +37,9 @@ internal sealed class OperationsAdmin(OurChapterDbContext db, Actor actor, TimeP
         db.Audits.Add(new Audit { UserId = actor.User, Action = "admin.cancel", Target = id, At = clock.GetUtcNow() });
         return true;
     }, ct);
-    public string[] Grants() => ["accounts.manage", "couples.read", "platform.read", "settings.manage", "audit.read", "support.manage",
-        "catalog.manage", "jobs.retry", "jobs.manage", "storage.manage", "backup.manage", "permissions.manage", "security.read", "search.manage"];
+    public string[] Grants() => [.. AdminPermissions.All];
     private IQueryable<IdentityUserClaim<Guid>> Permissions(Guid id) =>
-        db.UserClaims.Where(c => c.UserId == id && c.ClaimType == "permission");
+        db.UserClaims.Where(c => c.UserId == id && c.ClaimType == AdminPermissions.ClaimType);
     public async Task<PermissionSet> Permissions(Guid id, CancellationToken ct)
     {
         var version = Found(await db.Users.Where(u => u.Id == id && u.EmailConfirmed && !u.ErasureRequested).Select(u => u.ConcurrencyStamp).SingleOrDefaultAsync(ct));
@@ -54,12 +53,12 @@ internal sealed class OperationsAdmin(OurChapterDbContext db, Actor actor, TimeP
         var mine = await Permissions(actor.User).Select(c => c.ClaimValue!).ToListAsync(ct);
         var requested = Found(changes.Permissions).Distinct().Order().ToArray();
         var changed = existing.Permissions.Except(requested).Concat(requested.Except(existing.Permissions)).ToArray();
-        Require(changed.All(g => g != "permissions.manage" && Grants().Contains(g) && mine.Contains(g)), "denied", 403);
+        Require(changed.All(g => g != AdminPermissions.PermissionsManage && Grants().Contains(g) && mine.Contains(g)), "denied", 403);
         var user = Found(await db.Users.SingleOrDefaultAsync(u => u.Id == id && !u.Suspended, ct));
         user.ConcurrencyStamp = Guid.NewGuid().ToString();
         db.UserClaims.RemoveRange(await Permissions(id).Where(c => !requested.Contains(c.ClaimValue!)).ToListAsync(ct));
         foreach (var grant in requested.Except(existing.Permissions))
-            db.UserClaims.Add(new() { UserId = id, ClaimType = "permission", ClaimValue = grant });
+            db.UserClaims.Add(new() { UserId = id, ClaimType = AdminPermissions.ClaimType, ClaimValue = grant });
         db.Audits.Add(new Audit { UserId = actor.User, Target = id, At = clock.GetUtcNow(), Action = "admin.permissions", Fields = string.Join(",", changed) });
         db.Audits.Add(new Audit { UserId = id, At = clock.GetUtcNow(), Action = "permissions.changed" });
         return new PermissionSet(requested, user.ConcurrencyStamp);
