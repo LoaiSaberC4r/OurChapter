@@ -2,14 +2,14 @@
 
 ## Native hosts
 
-Open `OurChapter.sln` with the .NET 10 SDK. The API, Worker and EF Core share [src/OurChapter.Api/appsettings.json](../../src/OurChapter.Api/appsettings.json). Edit this one tracked file. The checked-in `appsettings.Development.json` is empty. No setup script, second settings file, Docker, User Secrets setup or shell variables are needed for native development.
+Open `OurChapter.sln` with the .NET 10 SDK. The API, Worker and EF Core share [src/OurChapter.Api/appsettings.json](../../src/OurChapter.Api/appsettings.json). Edit this one tracked file. The checked-in `appsettings.Development.json` only clears `Keys:CertificatePath` so Development hosts run without requiring a Production Data Protection `.pfx` file. No setup script, Docker, User Secrets setup or shell variables are needed for native development.
 
 | Setting | Local value |
 |---|---|
 | `ConnectionStrings:Database` | An explicit server and catalog. For SQL Express with Windows authentication, the JSON string is `"Server=.\\SQLEXPRESS;Database=OurChapterDev;Integrated Security=True;Encrypt=Optional"`. Use optional encryption only on an isolated local machine. |
 | `Security:SigningKey` | Reuse the existing Base64 key. On a new installation generate at least 32 random bytes once. For example, use a password manager to generate 48 random bytes in Base64. Keep the same key across restarts. |
-| `Storage:Root` | Absolute private writable object directory, for example `"C:\\OurChapterData\\objects"`. |
-| `Keys:Path` | Separate private writable Data Protection key ring, for example `"C:\\OurChapterData\\keys"`. Preserve all existing keys. |
+| `Storage:Root` | Portable relative private path (`"App_Data/OurChapter/Media"`) resolved against `ContentRootPath`, or an explicit absolute private writable directory. |
+| `Keys:Path` | Separate portable relative private key ring (`"App_Data/OurChapter/DataProtection"`) or an explicit absolute private writable directory. Preserve all existing keys. |
 
 Keep storage and keys outside web roots and the repository. Do not commit your populated settings. Builds and publishes copy the file, including its values. Review staged changes and protect build output. Restart hosts after edits. The standard environment override syntax uses double underscores, for example `Worker__Mode`. Command-line settings have highest priority. The existing API User Secrets integration remains optional. Check for stale overrides if a process targets an unexpected server.
 
@@ -87,7 +87,7 @@ Generate and review the [idempotent SQL script](../database/Schema.md) for the i
 
 ## Production startup safeguards
 
-Production hosts require absolute disjoint private paths outside `wwwroot`, a valid `PublicOrigin` (`HTTPS` when `Hosting:RequireHttps=true`, or `HTTP`/`HTTPS` when `Hosting:RequireHttps=false`), and Data Protection certificate protection (`Keys__CertificateThumbprint` or `Keys__CertificatePath` + `Keys__CertificatePassword`). When self-managed backups are configured (`Backup__Mode=SelfManagedSql`), supply an independent backup certificate. SMTP configuration with TLS is required when the outbox is enabled. See [MonsterASP.NET Premium Single deployment runbook](../deployment/monsterasp-premium-single.md).
+Production hosts require disjoint private paths outside `wwwroot` (either portable relative paths within `ContentRootPath` such as `App_Data/OurChapter/*` or explicit absolute private paths; relative path traversal is rejected), a valid `PublicOrigin` (`HTTPS` when `Hosting:RequireHttps=true`, or `HTTP`/`HTTPS` when `Hosting:RequireHttps=false`), and Data Protection certificate protection (`Keys__CertificateThumbprint` or `Keys__CertificatePath` + `Keys__CertificatePassword`). External tools (`Tools:FfmpegPath`, `Tools:FfprobePath`, `Tools:ChromiumPath`, `Tools:WorkingDirectory`) are optional at startup: `Tools:ValidateOnStartup=false` skips startup probing, `true` logs non-fatal warnings, and runtime failures stay isolated to the affected operation or background job. When self-managed backups are configured (`Backup__Mode=SelfManagedSql`), supply an independent backup certificate. SMTP configuration with TLS is required when the outbox is enabled. See [Windows IIS & MonsterASP.NET deployment runbook](../deployment/monsterasp-premium-single.md).
 
 ## Worker, recovery and maintenance
 

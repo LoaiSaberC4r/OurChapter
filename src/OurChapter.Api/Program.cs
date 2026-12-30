@@ -144,10 +144,23 @@ var spaIndex = Path.Combine(webRoot, "index.html");
 var spaEnabled = builder.Configuration.GetValue("Spa:Enabled", true) && File.Exists(spaIndex);
 var swaggerUiEnabled = app.Environment.IsDevelopment() && builder.Configuration.GetValue("OpenApi:EnableSwaggerUI", true);
 
+static bool IsPrivateAppDataPath(PathString path)
+{
+    if (path.StartsWithSegments("/App_Data", StringComparison.OrdinalIgnoreCase))
+        return true;
+    if (path.Value is { Length: > 0 } raw)
+    {
+        foreach (var segment in raw.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            if (segment.Equals("App_Data", StringComparison.OrdinalIgnoreCase))
+                return true;
+    }
+    return false;
+}
+
 app.UseStatusCodePages(c =>
 {
     var path = c.HttpContext.Request.Path;
-    if (!spaEnabled || path.StartsWithSegments("/api") || path.StartsWithSegments("/health") || path.StartsWithSegments("/openapi") || path.StartsWithSegments("/swagger"))
+    if (!spaEnabled || IsPrivateAppDataPath(path) || path.StartsWithSegments("/api") || path.StartsWithSegments("/health") || path.StartsWithSegments("/openapi") || path.StartsWithSegments("/swagger"))
         return ProblemMiddleware.Write(c.HttpContext, c.HttpContext.Response.StatusCode, "http." + c.HttpContext.Response.StatusCode);
     return Task.CompletedTask;
 });
@@ -157,6 +170,15 @@ if (PublicOriginPolicy.RequireHttps(builder.Configuration))
         app.UseHsts();
     app.UseHttpsRedirection();
 }
+app.Use(async (context, next) =>
+{
+    if (IsPrivateAppDataPath(context.Request.Path))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    await next();
+});
 const string SpaCsp =
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 if (spaEnabled)
@@ -294,6 +316,7 @@ if (spaEnabled)
     {
         var path = context.Request.Path;
         if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
+            IsPrivateAppDataPath(path) ||
             path.StartsWithSegments("/api") ||
             path.StartsWithSegments("/health") ||
             path.StartsWithSegments("/openapi") ||

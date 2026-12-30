@@ -630,6 +630,177 @@ public sealed partial class Flows
     }
 
     [Fact]
+    public async Task PrivateAppDataPathsAreBlockedFromDirectHttpAccessAndSpaFallback()
+    {
+        var contentRoot = Directory.CreateTempSubdirectory("oc-appdata-http-");
+        try
+        {
+            var webRoot = Directory.CreateDirectory(Path.Combine(contentRoot.FullName, "wwwroot"));
+            await File.WriteAllTextAsync(Path.Combine(webRoot.FullName, "index.html"), "<!doctype html><html><body>OurChapter SPA</body></html>", Ct);
+
+            const string sentinel = "PRIVATE-APPDATA-SENTINEL-DO-NOT-EXPOSE";
+            var appDataFiles = new[]
+            {
+                Path.Combine(contentRoot.FullName, "App_Data", "OurChapter", "Media", "example.txt"),
+                Path.Combine(contentRoot.FullName, "App_Data", "OurChapter", "Certificates", "ourchapter.pfx"),
+                Path.Combine(contentRoot.FullName, "App_Data", "OurChapter", "DataProtection", "example.xml"),
+                Path.Combine(contentRoot.FullName, "App_Data", "OurChapter", "Tools", "FFmpeg", "ffmpeg.exe"),
+                Path.Combine(webRoot.FullName, "App_Data", "accidental.txt")
+            };
+            foreach (var file in appDataFiles)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                await File.WriteAllTextAsync(file, sentinel, Ct);
+            }
+
+            await using var host = app.WithWebHostBuilder(b =>
+            {
+                b.UseContentRoot(contentRoot.FullName);
+                b.UseWebRoot(webRoot.FullName);
+                b.UseSetting("Cors:AllowedOrigins:0", "http://localhost:4200");
+                b.UseSetting("Storage:Root", "App_Data/OurChapter/Media");
+                b.UseSetting("Keys:Path", "App_Data/OurChapter/DataProtection");
+                b.UseSetting("Spa:Enabled", "true");
+            });
+            using var client = host.CreateClient();
+
+            foreach (var privateUrl in new[]
+            {
+                "/App_Data/OurChapter/Media/example.txt",
+                "/App_Data/OurChapter/Certificates/ourchapter.pfx",
+                "/App_Data/OurChapter/DataProtection/example.xml",
+                "/App_Data/OurChapter/Tools/FFmpeg/ffmpeg.exe",
+                "/App_Data/OurChapter/Media",
+                "/app_data/OurChapter/Media/example.txt",
+                "/App_Data/accidental.txt"
+            })
+            {
+                var response = await client.GetAsync(privateUrl, Ct);
+                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+                var body = await response.Content.ReadAsStringAsync(Ct);
+                Assert.DoesNotContain(sentinel, body, StringComparison.Ordinal);
+                Assert.DoesNotContain("OurChapter SPA", body, StringComparison.Ordinal);
+            }
+
+            // Normal SPA route remains functional
+            var spaResponse = await client.GetAsync("/app/media", Ct);
+            Assert.Equal(HttpStatusCode.OK, spaResponse.StatusCode);
+            Assert.Contains("OurChapter SPA", await spaResponse.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        }
+        finally
+        {
+            contentRoot.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task MissingExternalToolsFailOnlyAffectedJobsAndLeaveApiHealthy()
+    {
+        var contentRoot = Directory.CreateTempSubdirectory("oc-missing-tools-");
+        try
+        {
+            await using var isolatedHost = app.WithWebHostBuilder(b =>
+            {
+                b.UseContentRoot(contentRoot.FullName);
+                b.UseSetting("Cors:AllowedOrigins:0", "http://localhost:4200");
+                b.UseSetting("Tools:FfmpegPath", "App_Data/OurChapter/Tools/FFmpeg/ffmpeg.exe");
+                b.UseSetting("Tools:FfprobePath", "App_Data/OurChapter/Tools/FFmpeg/ffprobe.exe");
+                b.UseSetting("Tools:ChromiumPath", "App_Data/OurChapter/Tools/Chromium/chrome.exe");
+                b.UseSetting("Tools:WorkingDirectory", "App_Data/OurChapter/Temp");
+                b.UseSetting("Tools:ValidateOnStartup", "true");
+                b.UseSetting("Rendering:Browser", "");
+            });
+
+            using var client = isolatedHost.CreateClient();
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/live", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/ready", Ct)).StatusCode);
+
+            var (_, photo, _) = await WithMemory(client);
+
+            // 1. Media upload requiring FFprobe fails safely without completing asset or crashing API
+            var pngBytes = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAfUlEQVR4nNXOQQkAMAzAwAziX3KZiD5KTsE9GMokTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuIkTuK8Dmx9AL4B/CSASMgAAAAASUVORK5CYII=");
+            var upload = Assert.Single((await (await client.PostAsJsonAsync(Api + "media/uploads",
+                new[] { new Upload("shared", "image/png", pngBytes.Length) }, Ct))
+                .EnsureSuccessStatusCode().Content.ReadFromJsonAsync<UploadState[]>(Ct))!);
+            using (var payload = new ByteArrayContent(pngBytes))
+                (await client.PutAsync(Api + $"media/uploads/{upload.Id}?offset=0", payload, Ct)).EnsureSuccessStatusCode();
+
+            using (var scope = isolatedHost.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                var mediaJob = await db.Jobs.SingleAsync(j => j.Kind == "media" && j.Target == upload.Id, Ct);
+                await Prioritize(db, upload.Id);
+
+                Assert.True(await scope.ServiceProvider.GetRequiredService<JobPump>().Once(Ct));
+                db.ChangeTracker.Clear();
+
+                var updatedMediaJob = await db.Jobs.AsNoTracking().SingleAsync(j => j.Id == mediaJob.Id, Ct);
+                Assert.False(updatedMediaJob.Done);
+                Assert.Equal("job.failed", updatedMediaJob.Failure);
+                Assert.True(await db.Chunks.AnyAsync(c => c.AssetId == upload.Id, Ct));
+            }
+
+            // 2. Derivative regeneration requiring FFmpeg fails safely and preserves original user media
+            int photoVersion;
+            using (var scope = isolatedHost.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                photoVersion = (await db.Assets.IgnoreQueryFilters(["ActorVisibility"]).AsNoTracking()
+                    .SingleAsync(a => a.Id == photo, Ct)).Version;
+            }
+            var regen = await Create(client, $"media/{photo}/regenerate-derivatives?version={photoVersion}&operation={Guid.NewGuid()}", new { });
+
+            using (var scope = isolatedHost.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                var derivJob = await db.Jobs.SingleAsync(j => j.Kind == "derivatives" && j.Target == regen.Id, Ct);
+                await Prioritize(db, regen.Id);
+
+                Assert.True(await scope.ServiceProvider.GetRequiredService<JobPump>().Once(Ct));
+                db.ChangeTracker.Clear();
+
+                var updatedDerivJob = await db.Jobs.AsNoTracking().SingleAsync(j => j.Id == derivJob.Id, Ct);
+                Assert.False(updatedDerivJob.Done);
+                Assert.Equal("job.failed", updatedDerivJob.Failure);
+            }
+            Assert.NotEmpty(await client.GetByteArrayAsync(Api + $"media/{photo}?original=true", Ct));
+
+            // 3. PDF export requiring Chromium fails safely without completing publication or crashing API
+            var book = await Create(client, "books", new OurChapter.Application.Books.NewBook(
+                Guid.NewGuid(),
+                new OurChapter.Domain.Design("Missing Chromium Book",
+                    [new OurChapter.Domain.Canvas(Guid.NewGuid(), 210, 210,
+                        [new OurChapter.Domain.Element(Guid.NewGuid(), "text", 10, 10, 100, 30, 1, Text: "Hello")])])));
+            var pdfExport = await Create(client, "exports", new OutputRequest(
+                Guid.NewGuid(), "pdf", book.Id, new PrintSettings("A4"), 1));
+
+            using (var scope = isolatedHost.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+                var exportJob = await db.Jobs.SingleAsync(j => j.Kind == "export" && j.Target == pdfExport.Id, Ct);
+                await Prioritize(db, pdfExport.Id);
+
+                Assert.True(await scope.ServiceProvider.GetRequiredService<JobPump>().Once(Ct));
+                db.ChangeTracker.Clear();
+
+                var updatedExportJob = await db.Jobs.AsNoTracking().SingleAsync(j => j.Id == exportJob.Id, Ct);
+                Assert.False(updatedExportJob.Done);
+                Assert.Equal("job.failed", updatedExportJob.Failure);
+                Assert.False(File.Exists(Path.Combine(app.Root, $"{pdfExport.Id:N}.pdf")));
+            }
+
+            // 4. Unrelated API operations and health checks continue working normally
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/ready", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(Api + "account", Ct)).StatusCode);
+        }
+        finally
+        {
+            contentRoot.Delete(true);
+        }
+    }
+
+    [Fact]
     public void MonsterAspWebConfigIsIisCompatibleAndProtectsApiRoutes()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -56,6 +56,15 @@ public sealed class MediaToolOptions
     public string? WorkingDirectory { get; init; }
     public bool ValidateOnStartup { get; init; }
 
+    public static MediaToolOptions FromDeploymentPaths(DeploymentPaths paths) => new()
+    {
+        FfmpegPath = paths.FfmpegPath,
+        FfprobePath = paths.FfprobePath,
+        ChromiumPath = paths.ChromiumPath,
+        WorkingDirectory = paths.ToolsWorkingDirectory,
+        ValidateOnStartup = paths.ValidateToolsOnStartup
+    };
+
     public string ResolveFfmpeg() => string.IsNullOrWhiteSpace(FfmpegPath) ? "ffmpeg" : FfmpegPath.Trim();
     public string ResolveFfprobe() => string.IsNullOrWhiteSpace(FfprobePath) ? "ffprobe" : FfprobePath.Trim();
     public string? ResolveChromium(IConfiguration config) =>

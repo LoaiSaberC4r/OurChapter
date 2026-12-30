@@ -1,7 +1,12 @@
 using System.Security.Cryptography.X509Certificates;
+using System.Xml.Linq;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.Repositories;
+using Microsoft.AspNetCore.DataProtection.XmlEncryption;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 using OurChapter.Application.Email;
@@ -22,10 +27,10 @@ public static class Registration
 
         var workerOptions = config.GetSection("Worker").Get<WorkerOptions>() ?? new();
         workerOptions.Validate();
-        var toolOptions = config.GetSection("Tools").Get<MediaToolOptions>() ?? new();
 
         services.AddSingleton(workerOptions);
-        services.AddSingleton(toolOptions);
+        services.AddSingleton<DeploymentPaths>();
+        services.AddSingleton(sp => MediaToolOptions.FromDeploymentPaths(sp.GetRequiredService<DeploymentPaths>()));
         services.AddSingleton<HeavyWorkCoordinator>();
         services.AddSingleton<ExplorerCache>().AddScoped<IExplorerState, ExplorerState>();
 
@@ -49,12 +54,17 @@ public static class Registration
         if (!worker) services.AddHostedService<DatabaseInitializationHostedService>();
 
         var protection = services.AddDataProtection().SetApplicationName("OurChapter");
-        if (config["Keys:Path"] is { Length: > 0 } path)
-        {
-            Directory.CreateDirectory(path);
-            protection.PersistKeysToFileSystem(new DirectoryInfo(path));
-        }
-        ConfigureDataProtectionCertificates(protection, config);
+        services.AddOptions<KeyManagementOptions>()
+            .Configure<DeploymentPaths, ILoggerFactory>((options, paths, loggerFactory) =>
+            {
+                if (!string.IsNullOrWhiteSpace(paths.KeysPath))
+                {
+                    if (!Directory.Exists(paths.KeysPath))
+                        Directory.CreateDirectory(paths.KeysPath);
+                    options.XmlRepository = new FileSystemXmlRepository(new DirectoryInfo(paths.KeysPath), loggerFactory);
+                }
+            });
+        ConfigureDataProtectionCertificates(protection, services, config);
 
         services.AddOptions<EmailOutboxOptions>().Bind(config.GetSection("EmailOutbox"))
             .Validate(o => o.BatchSize is > 0 and <= 100 && o.PollingIntervalSeconds > 0 && o.ClaimLeaseSeconds >= 120 && o.MaxAttempts is > 0 and <= 20)
@@ -116,7 +126,7 @@ public static class Registration
             limits.QuotaBytes < 0 || limits.ReserveFreeBytes < 0)
             throw new InvalidOperationException("Invalid private storage limits");
         services.AddSingleton(limits);
-        services.AddSingleton<Media.PrivateStorage>()
+        services.AddSingleton(sp => new Media.PrivateStorage(sp.GetRequiredService<DeploymentPaths>()))
             .AddSingleton<Media.IPrivateVolume>(p => p.GetRequiredService<Media.PrivateStorage>())
             .AddSingleton<IObjects>(p => p.GetRequiredService<Media.IPrivateVolume>());
         services.AddScoped<IStorageCapacity, Media.StorageCapacity>();
@@ -141,28 +151,88 @@ public static class Registration
         return services;
     }
 
-    private static void ConfigureDataProtectionCertificates(IDataProtectionBuilder protection, IConfiguration config)
+    private static void ConfigureDataProtectionCertificates(
+        IDataProtectionBuilder protection,
+        IServiceCollection services,
+        IConfiguration config)
     {
-        if (config["Keys:CertificatePath"] is { Length: > 0 } certPath)
+        var configuredCertPath = config["Keys:CertificatePath"];
+        if (!string.IsNullOrWhiteSpace(configuredCertPath))
         {
-            var password = config["Keys:CertificatePassword"]
-                ?? throw new InvalidOperationException("Set Keys:CertificatePassword when using Keys:CertificatePath.");
-            var primary = X509CertificateLoader.LoadPkcs12FromFile(certPath, password, X509KeyStorageFlags.EphemeralKeySet);
-            protection.ProtectKeysWithCertificate(primary);
+            var hostEnvironment = services.LastOrDefault(d => d.ServiceType == typeof(IHostEnvironment))?.ImplementationInstance as IHostEnvironment;
+            var contentRoot = hostEnvironment?.ContentRootPath;
 
-            var extras = new List<X509Certificate2> { primary };
-            foreach (var entry in config.GetSection("Keys:AdditionalCertificates").GetChildren())
+            if (string.IsNullOrWhiteSpace(contentRoot))
             {
-                var p = entry["Path"];
-                var pw = entry["Password"];
-                if (!string.IsNullOrWhiteSpace(p))
-                    extras.Add(X509CertificateLoader.LoadPkcs12FromFile(p, pw, X509KeyStorageFlags.EphemeralKeySet));
+                // Keep service registration pure when no host environment is attached yet (e.g. descriptor-only tests),
+                // while preventing silent fallback to unprotected key storage if Data Protection is invoked.
+                RegisterFailClosedKeyEncryptor(services, "Application content root is required to resolve Keys:CertificatePath.");
+                return;
             }
-            protection.UnprotectKeysWithAnyCertificate([.. extras]);
+
+            var resolvedPaths = DeploymentPaths.Create(config, contentRoot);
+            var certPath = resolvedPaths.KeysCertificatePath!;
+            var password = config["Keys:CertificatePassword"];
+
+            if (PortablePathResolver.IsPathWithin(certPath, resolvedPaths.WebRootPath, allowEqual: true))
+            {
+                RegisterFailClosedKeyEncryptor(services, "Certificate files must never reside inside wwwroot.");
+                return;
+            }
+
+            if (!File.Exists(certPath))
+            {
+                RegisterFailClosedKeyEncryptor(services, "Configured certificate file does not exist for Keys:CertificatePath.");
+                return;
+            }
+
+            if (password is null)
+            {
+                RegisterFailClosedKeyEncryptor(services, "Set Keys:CertificatePassword when using Keys:CertificatePath.");
+                return;
+            }
+
+            try
+            {
+                var primary = X509CertificateLoader.LoadPkcs12FromFile(certPath, password, X509KeyStorageFlags.EphemeralKeySet);
+                protection.ProtectKeysWithCertificate(primary);
+
+                var extras = new List<X509Certificate2> { primary };
+                foreach (var entry in resolvedPaths.AdditionalCertificates)
+                {
+                    if (PortablePathResolver.IsPathWithin(entry.Path, resolvedPaths.WebRootPath, allowEqual: true) || !File.Exists(entry.Path))
+                    {
+                        foreach (var loaded in extras) loaded.Dispose();
+                        RegisterFailClosedKeyEncryptor(services, "Configured additional certificate for Keys:AdditionalCertificates is invalid or missing.");
+                        return;
+                    }
+
+                    extras.Add(X509CertificateLoader.LoadPkcs12FromFile(entry.Path, entry.Password, X509KeyStorageFlags.EphemeralKeySet));
+                }
+
+                protection.UnprotectKeysWithAnyCertificate([.. extras]);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Defer startup failure reporting to DeploymentSecurity while preventing any unprotected fallback.
+                RegisterFailClosedKeyEncryptor(services, "Failed to load Data Protection certificate configured in Keys:CertificatePath.", ex);
+            }
         }
         else if (config["Keys:CertificateThumbprint"] is { Length: > 0 } thumbprint)
         {
             protection.ProtectKeysWithCertificate(thumbprint);
         }
+    }
+
+    private static void RegisterFailClosedKeyEncryptor(IServiceCollection services, string message, Exception? inner = null)
+    {
+        services.AddOptions<KeyManagementOptions>()
+            .Configure(options => options.XmlEncryptor = new FailClosedXmlEncryptor(message, inner));
+    }
+
+    private sealed class FailClosedXmlEncryptor(string message, Exception? inner) : IXmlEncryptor
+    {
+        public EncryptedXmlInfo Encrypt(XElement plaintextElement) =>
+            throw new InvalidOperationException(message, inner);
     }
 }

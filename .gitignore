@@ -17,3 +17,22 @@ appsettings.*.local.json
 appsettings.Production.json
 appsettings.*.private.json
 secrets.json
+
+# Portable IIS App_Data runtime content, certificates, keys, and external tools
+src/OurChapter.Api/App_Data/**
+!src/OurChapter.Api/App_Data/
+!src/OurChapter.Api/App_Data/OurChapter/
+!src/OurChapter.Api/App_Data/OurChapter/Certificates/
+!src/OurChapter.Api/App_Data/OurChapter/Certificates/.gitkeep
+!src/OurChapter.Api/App_Data/OurChapter/DataProtection/
+!src/OurChapter.Api/App_Data/OurChapter/DataProtection/.gitkeep
+!src/OurChapter.Api/App_Data/OurChapter/Media/
+!src/OurChapter.Api/App_Data/OurChapter/Media/.gitkeep
+!src/OurChapter.Api/App_Data/OurChapter/Temp/
+!src/OurChapter.Api/App_Data/OurChapter/Temp/.gitkeep
+!src/OurChapter.Api/App_Data/OurChapter/Tools/
+!src/OurChapter.Api/App_Data/OurChapter/Tools/FFmpeg/
+!src/OurChapter.Api/App_Data/OurChapter/Tools/FFmpeg/.gitkeep
+!src/OurChapter.Api/App_Data/OurChapter/Tools/Chromium/
+!src/OurChapter.Api/App_Data/OurChapter/Tools/Chromium/.gitkeep
+*.pfx

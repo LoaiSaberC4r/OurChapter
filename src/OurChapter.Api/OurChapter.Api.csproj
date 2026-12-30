@@ -10,4 +10,21 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" PrivateAssets="all" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Exclude all runtime data, certificates, Data Protection keys, and external tools under App_Data -->
+    <Content Remove="App_Data\**" />
+    <None Remove="App_Data\**" />
+    <Compile Remove="App_Data\**" />
+    <EmbeddedResource Remove="App_Data\**" />
+    <Content Remove="**\*.pfx" />
+    <None Remove="**\*.pfx" />
+
+    <!-- Include only the intended portable App_Data directory placeholders in publish output -->
+    <Content Include="App_Data\OurChapter\Certificates\.gitkeep" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="App_Data\OurChapter\DataProtection\.gitkeep" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="App_Data\OurChapter\Media\.gitkeep" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="App_Data\OurChapter\Temp\.gitkeep" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="App_Data\OurChapter\Tools\FFmpeg\.gitkeep" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="App_Data\OurChapter\Tools\Chromium\.gitkeep" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
