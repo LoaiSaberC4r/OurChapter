@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Document)
+﻿param([Parameter(Mandatory)][string]$Document)
 $ErrorActionPreference = "Stop"
 $directory = Join-Path (Split-Path -Parent $PSScriptRoot) "docs/api"
 $json = Get-Content -LiteralPath $Document -Raw -Encoding utf8
@@ -32,7 +32,7 @@ function Get-OperationAccess([string]$method,[string]$path) {
         '/(imports|search/saved|books/generation/jobs|memories/(bulk-operations|filters))' {return "Requester and active membership"}
         '/notifications/\{id\}/target$' {return "Recipient and current target access"}
         '/privacy/\{id\}' {return "Claimant only"}
-        '/(account|auth/logout|locale|catalog|notifications|support)' {return "Account"}
+        '/(account|auth/logout|locale|catalog|notifications|support|me/(permissions|features)$)' {return "Account"}
         '/books/playback$' {return "Account"}
         '/media/\{id\}/dependencies$' {return "Space member"}
         '^/api/v1/media' {return "Owner or authorized member"}
@@ -68,7 +68,7 @@ $rows = foreach ($path in $spec.paths.Keys | Sort-Object) {
         "| $($verb.ToUpperInvariant()) | $path | $access | $body | $status $output |"
     }
 }
-if ($rows.Count -ne 222) {throw "Unexpected v1 operation count $($rows.Count)"}
+if ($rows.Count -ne 224) {throw "Unexpected v1 operation count $($rows.Count)"}
 @("# REST operation inventory", "", "The $($rows.Count) operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.", "", "| Method | Route | Required access | Input | Success |","|---|---|---|---|---|") + $rows |
     Set-Content (Join-Path $directory 'Operations.md') -Encoding utf8
 $target = Join-Path $directory 'openapi-v1.json'

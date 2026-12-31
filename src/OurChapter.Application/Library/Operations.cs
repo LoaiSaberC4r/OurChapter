@@ -1,10 +1,11 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using OurChapter.Application.Accounts;
 namespace OurChapter.Application.Library;
 
 public sealed record WorkStatus(Guid Id, string State, int Progress, string? Failure, int Version, Guid? Result, int Succeeded, int Processed, int Total);
 public sealed record ItemResult(Guid Source, string? Outcome, Guid? Result, int? Version);
-public sealed class Operations(IStore db, Actor actor, TimeProvider clock) : ISlice
+public sealed class Operations(IStore db, Actor actor, TimeProvider clock, FeatureAvailability features) : ISlice
 {
     internal static string Fingerprint<T>(T request) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request)));
     public IQueryable<Operation> Mine => db.Operations.Where(o => o.SpaceId == actor.Space && o.UserId == actor.User);
@@ -22,19 +23,10 @@ public sealed class Operations(IStore db, Actor actor, TimeProvider clock) : ISl
             Require(row.Kind == kind && row.Fingerprint == fingerprint, "operation.conflict", 409);
             return (row, true);
         }
-        if (kind is "generation" or "bulk" or "import")
+        if (FeatureAvailability.IsControlledOperation(kind))
         {
-            var settings = await db.Catalog.AsNoTracking().Where(x => x.Kind == "setting" && x.Published && x.Definition != null)
-                .Select(x => x.Definition!).ToListAsync(ct);
-            foreach (var json in settings)
-            {
-                try
-                {
-                    var flag = JsonSerializer.Deserialize<Books.FeatureSwitch>(json, JsonSerializerOptions.Web);
-                    Require(flag?.Key != kind || flag.Enabled != false, "feature.disabled", 409);
-                }
-                catch (JsonException) { /* Older catalog labels have no executable meaning. */ }
-            }
+            var effective = await features.GetEffective(ct);
+            Require(effective.IsEnabled(kind), "feature.disabled", 409);
         }
         var now = clock.GetUtcNow();
         row = new Operation

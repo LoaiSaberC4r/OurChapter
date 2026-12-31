@@ -14,7 +14,7 @@ Use the [203-operation inventory](Operations.md) to locate each request and resp
 
 1. POST auth/register, confirm the email using auth/verify/confirm, then POST auth/login. Use auth/verify/request for a replacement code. Password reset uses auth/reset/request and auth/reset/confirm. The second factor remains required when enabled.
 2. Serialize auth/refresh calls across tabs. Atomically replace both tokens on success. Reuse can invalidate the entire session. A failed refresh requires authentication again. Manage devices through account/sessions, use auth/logout on sign-out and clear private client state. Keep TOTP setup secrets and one-time recovery codes out of telemetry.
-3. Load account, locale and catalog. For a new space, upload a staged photo and wait for ready. POST space with its ID and the name. A published category must exist. Invite by email through invitations. The verified matching account accepts the current token through invitations/accept. A resend invalidates the old token. Refresh space and membership after acceptance or conflict. Both members use the same editing contracts.
+3. Load account, locale, `GET /api/v1/me/permissions`, `GET /api/v1/me/features` (when entering feature-gated workflows), and catalog. Administrative accounts without a Couple Space use `me/permissions` directly without probing `/api/v1/admin/*` routes. For a new space, upload a staged photo and wait for ready. POST space with its ID and the name. A published category must exist. Invite by email through invitations. The verified matching account accepts the current token through invitations/accept. A resend invalidates the old token. Refresh space and membership after acceptance or conflict. Both members use the same editing contracts.
 
 ## Upload and memory
 

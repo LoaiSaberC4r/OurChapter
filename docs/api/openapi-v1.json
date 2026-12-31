@@ -1452,6 +1452,54 @@
         ]
       }
     },
+    "/api/v1/me/permissions": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentUserPermissions"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
+    "/api/v1/me/features": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentUserFeatures"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": [ ]
+          }
+        ]
+      }
+    },
     "/api/v1/account": {
       "get": {
         "tags": [
@@ -10620,6 +10668,43 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "CurrentUserFeatures": {
+        "required": [
+          "generation",
+          "import",
+          "bulk"
+        ],
+        "type": "object",
+        "properties": {
+          "generation": {
+            "type": "boolean"
+          },
+          "import": {
+            "type": "boolean"
+          },
+          "bulk": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CurrentUserPermissions": {
+        "required": [
+          "isAdmin",
+          "permissions"
+        ],
+        "type": "object",
+        "properties": {
+          "isAdmin": {
+            "type": "boolean"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

@@ -104,7 +104,7 @@ public static class Registration
         services.AddScoped<IUserStore<Account>>(sp => sp.GetRequiredService<Accounts.ProtectedTokens>());
         services.AddSingleton(new JobPolicies(config, workerOptions));
         services.AddSingleton(new Application.Books.GenerationLimits(Math.Clamp(config.GetValue("Books:MaximumProposals", 3), 1, 3)));
-        if (worker) services.AddScoped<Application.Library.Imports>().AddScoped<Application.Books.Generation>().AddScoped<Operations>().AddScoped<Application.Library.Bulk>().AddScoped<Application.Library.Memories>()
+        if (worker) services.AddScoped<Application.Accounts.FeatureAvailability>().AddScoped<Application.Library.Imports>().AddScoped<Application.Books.Generation>().AddScoped<Operations>().AddScoped<Application.Library.Bulk>().AddScoped<Application.Library.Memories>()
             .AddScoped<Application.Governance.Recovery>().AddScoped<Application.Publishing.Publishing>();
         services.AddScoped<Media.Processor>();
         services.AddScoped<Application.Library.IImportReader, Media.ImportReader>();

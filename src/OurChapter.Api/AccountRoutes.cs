@@ -1,5 +1,7 @@
+using System.Security.Claims;
 using OurChapter.Application;
 using OurChapter.Application.Accounts;
+using OurChapter.Application.Governance;
 namespace OurChapter.Api;
 
 public static class AccountRoutes
@@ -24,6 +26,11 @@ public static class AccountRoutes
             group.MapPost("/request", (SendCode r, IAccounts a, CancellationToken ct) => a.Send(purpose, r.Email, ct));
             group.MapPost("/confirm", (Proof r, IAccounts a, CancellationToken ct) => a.Verify(purpose, r, ct));
         }
+        var me = api.MapGroup("/me").WithTags("Account");
+        me.MapGet("/permissions", (ClaimsPrincipal user) =>
+            CurrentUserPermissions.FromClaims(user.FindAll(AdminPermissions.ClaimType).Select(c => c.Value)));
+        me.MapGet("/features", (FeatureAvailability features, CancellationToken ct) =>
+            features.GetEffective(ct));
         var account = api.MapGroup("/account").WithTags("Account");
         account.MapGet("/", (IAccounts a, CancellationToken ct) => a.Profile(ct));
         account.MapPut("/", (Preferences r, IAccounts a, CancellationToken ct) => a.Update(r, ct));

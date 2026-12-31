@@ -17,6 +17,7 @@ A successful mutation may return 200 without a body. Receipt responses contain i
 | auth/register, auth/verify, auth/reset | Valid mailbox of up to 256 characters, password 12–128, language en or ar. Request a challenge or confirm using email and code. Reset confirmation includes newPassword. Requests avoid returning a user lookup result. |
 | auth/login, auth/refresh, auth/logout | Login accepts password, optional secondFactor, remember and a device label of up to 160 characters. Replace the refresh token after every successful rotation. Reuse invalidates the entire server session. |
 | account, account/history, account/sessions | Profile needs a display name of 1–120 characters, valid zone ID, language and notifyEmail flag. History and sessions return the latest 100. DELETE affects only the caller's session. |
+| me/permissions, me/features | Authenticated read-only capability routes requiring no Couple Space membership or administrative grants. Responses carry `private,no-store`. `me/permissions` projects recognized claims from `AdminPermissions.All` loaded during token validation (`isAdmin` is true iff at least one recognized grant is present). `me/features` evaluates effective `generation`, `import`, and `bulk` availability from published `setting` records using the same shared rules as operation enforcement. |
 | account/email, password, setup, enable, disable, recover-factor, codes, delete | Email confirmation targets the new mailbox. Security actions require current password and an existing second factor when enabled. Setup returns a secret for enrollment. Enable accepts a TOTP and returns recovery codes. Save these once. Deletion starts a hold and signs the user out. |
 | space, invitations | Create with a staged ready photo, nonblank name ≤120 and optional since, engagement, wedding, specialDate, story, theme and color. A published category is required. Edits require version. Invite by email, resend invalidates the old token, accept or reject with the opaque token within 72 hours. |
 | media/uploads | Submit a JSON array of scope, mime and size. Allowed scopes are personal, staged, shared and capsule. GET the upload id for received bytes. PUT bytes with Content-Length and offset equal to received. A replay at an earlier offset must match its persisted chunk. The last chunk queues processing. Use voice=true on audio recordings. Upload at most 20 files with default decimal MB limits of 25 for photos, 500 for video, 100 for audio and 50 for attachments. Status duplicate includes duplicateOf for reuse. Cancel incomplete uploads with DELETE or retry terminal processing failures via POST retry. |
@@ -60,6 +61,52 @@ POST books/{id}/layout with operation, version and catalogId. Supply page for a 
 A design has a title, optional language (ar, en or mixed), description, dedication, cover and soundtrack IDs, optional theme and template labels and at most 500 ordered pages. Each page has an ID, integer width and height in 1–10,000 canvas units, optional chapter, background, audio and transition. Each of up to 500 elements has a unique ID, kind, x, y, width, height and layer. Persist dragging and resizing by submitting the new values. Positions range from −10,000 to 10,000. Sizes must be positive and at most 10,000. Rotation is in degrees from −360 to 360. RGB colors use #RRGGBB. Typography uses sans-serif, serif or monospace, sizes 4–512, and start, center or end alignment. Text is limited to 20,000 characters. Each snapshot is capped at 4 million serialized characters.
 
 Kinds include text, photo, video, audio, frame, sticker, decoration, shape, date, qr, placeholder and note. Bind media by shared ID and matching kind. Optional links require HTTPS. Animation names are fade, slide, pulse or zoom. Page transitions are fade, flip, turn or slide. Icons, loop, volume (0–1, default 1) and autoplay persist as metadata. The playback contract requires an initial gesture and exclusive audio. Playback and export status include a localized rights notice. Use only authorized media. External videos require visible, provider-compliant playback. Audio extraction and hidden playback are prohibited. Revocation cannot recall previous downloads or prints. Notes are excluded by default. Only an explicit printFallback can appear in their place. Video uses a preview, and audio a static marker. This is a backend document protocol. No interactive editor or playback client is included.
+
+## Current-user capabilities (`OC-MASTER-014`)
+
+Both routes require a valid authenticated bearer session, respect suspension, erasure, and session revocation, require no Couple Space membership, emit no `admin.attempt.*` audit rows, and return `Cache-Control: private,no-store`.
+
+### `GET /api/v1/me/permissions`
+
+Resolves exclusively from the authenticated request's validated permission claims (`AdminPermissions.ClaimType`), filtered against `AdminPermissions.All`, deduplicated, and returned in canonical order. Does not accept account ID or email query inputs and never exposes unrelated Identity claims, tokens, or stamps.
+
+- SuperAdmin / administrator example:
+
+```json
+{
+  "isAdmin": true,
+  "permissions": ["platform.read", "catalog.manage"]
+}
+```
+
+- Ordinary user example:
+
+```json
+{
+  "isAdmin": false,
+  "permissions": []
+}
+```
+
+### `GET /api/v1/me/features`
+
+Evaluates effective runtime availability for `generation`, `import`, and `bulk` through the shared `FeatureAvailability` service used by `Operations.Start`:
+
+- Missing settings default to enabled (`true`).
+- Published settings with `enabled: true` keep the feature enabled; published settings with `enabled: false` disable it.
+- Unpublished settings are ignored (so unpublishing the only disabled setting returns the feature to enabled by default).
+- Unknown setting keys and invalid legacy JSON definitions are ignored.
+- When duplicate published settings exist for the same key, any explicit `enabled: false` disables the feature, matching `Operations.Start` enforcement (`409 feature.disabled`). Previously created operations preserve replay idempotency.
+
+Example response:
+
+```json
+{
+  "generation": false,
+  "import": true,
+  "bulk": true
+}
+```
 
 ## Other surfaces
 
