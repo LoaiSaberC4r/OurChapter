@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 222 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 224 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -159,6 +159,8 @@ The 222 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/journey/places | Active membership or pending founder | — (search, offset, pins) | 200 Place[] |
 | GET | /api/v1/journey/review/{year} | Active membership or pending founder | — (year, offset) | 200 YearReview |
 | GET | /api/v1/locale | Account | — | 200 AnonymousTypeOfstringAndstringAndstringAndstringAndDateTimeOffsetAndstringAndstring |
+| GET | /api/v1/me/features | Account | — | 200 CurrentUserFeatures |
+| GET | /api/v1/me/permissions | Account | — | 200 CurrentUserPermissions |
 | GET | /api/v1/media | Owner or authorized member | — (offset, limit, kind, voice, scope, search, from, until, sort) | 200 AssetInfo[] |
 | GET | /api/v1/media/{id} | Owner or authorized member | — (id, preview, original, playback, size) | 200/206 stream |
 | GET | /api/v1/media/{id}/dependencies | Space member | — (id) | 200 Dependencies |

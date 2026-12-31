@@ -80,7 +80,7 @@ public sealed partial class Flows(SqlFixture app) : IClassFixture<SqlFixture>, I
                 if (endpoint.Metadata.GetMetadata<IAllowAnonymous>() != null) anonymous.Add(verb + " " + route);
             }
         }
-        Assert.Equal(222, routes.Distinct().Count());
+        Assert.Equal(224, routes.Distinct().Count());
         Assert.Equal(routes.Order(), spec.Order());
         var paths = document.RootElement.GetProperty("paths");
         foreach (var path in paths.EnumerateObject())

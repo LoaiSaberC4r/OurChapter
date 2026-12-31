@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using OurChapter.Application.Governance;
 namespace OurChapter.Infrastructure;
 
 public sealed class SecurityOptions
@@ -73,7 +74,12 @@ public sealed partial class Access(OurChapterDbContext db, Actor actor, TimeProv
            || !await Bind(id, session, context.HttpContext.RequestAborted))
         { context.Fail("revoked"); return; }
         var identity = (ClaimsIdentity)context.Principal!.Identity!;
-        foreach (var claim in await db.UserClaims.Where(x => x.UserId == id && x.ClaimType == "permission").Select(x => x.ClaimValue).ToListAsync(context.HttpContext.RequestAborted))
-            if (claim != null) identity.AddClaim(new Claim("permission", claim));
+        foreach (var stale in identity.FindAll(AdminPermissions.ClaimType).ToArray())
+            identity.RemoveClaim(stale);
+        foreach (var claim in await db.UserClaims.AsNoTracking()
+            .Where(x => x.UserId == id && x.ClaimType == AdminPermissions.ClaimType)
+            .Select(x => x.ClaimValue)
+            .ToListAsync(context.HttpContext.RequestAborted))
+            if (claim != null) identity.AddClaim(new Claim(AdminPermissions.ClaimType, claim));
     }
 }
