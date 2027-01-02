@@ -207,6 +207,77 @@ internal static class CatalogSeedSupport
             committed.SkippedByKind);
     }
 
+    public static async Task RefreshUntouchedSeededGroupAsync(
+        OurChapterDbContext db,
+        TimeProvider clock,
+        string groupName,
+        string refreshRevision,
+        IReadOnlyList<(string SeedKey, string Kind, Func<CatalogSeedEntry> Materialize)> items,
+        HashSet<string> alreadyTrackedKeys,
+        CancellationToken ct)
+    {
+        var refreshKey = $"{refreshRevision}:{groupName}";
+        if (alreadyTrackedKeys.Contains(refreshKey)) return;
+
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+            if (await db.SeedRecords.AsNoTracking().AnyAsync(x => x.Key == refreshKey, ct))
+            {
+                await tx.CommitAsync(ct);
+                return;
+            }
+
+            var materialized = items.Select(x => x.Materialize()).ToArray();
+            var targetIds = materialized.Select(x => x.Id).ToArray();
+            var rows = await db.Catalog
+                .Where(x => targetIds.Contains(x.Id))
+                .ToDictionaryAsync(x => x.Id, ct);
+
+            var now = clock.GetUtcNow();
+            var updatedCount = 0;
+            foreach (var entry in materialized)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (rows.TryGetValue(entry.Id, out var row) && row.Version == 1 && row.Published &&
+                    !string.Equals(row.Definition, entry.Definition, StringComparison.Ordinal))
+                {
+                    _ = ValidateAndBuild(entry);
+                    row.RefreshSeedDefinition(entry.Definition);
+                    updatedCount++;
+                }
+            }
+
+            db.SeedRecords.Add(new SeedRecord
+            {
+                Key = refreshKey,
+                Group = groupName,
+                TargetId = null,
+                Metadata = $"refreshed={updatedCount}",
+                AppliedAtUtc = now
+            });
+            if (updatedCount > 0)
+            {
+                db.Audits.Add(new Audit
+                {
+                    UserId = Guid.Empty,
+                    ResourceType = "catalog",
+                    Fields = $"{groupName}:{refreshRevision}:refreshed={updatedCount}",
+                    Action = "admin.bootstrap.catalog",
+                    At = now
+                });
+            }
+
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        });
+
+        alreadyTrackedKeys.Add(refreshKey);
+    }
+
     private static ExistingCatalogRow? FindExistingMatch(
         List<ExistingCatalogRow> existingRows,
         CatalogSeedEntry entry,

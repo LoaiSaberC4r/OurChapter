@@ -27,6 +27,15 @@ internal sealed class DefaultCategorySeeder(
             trackedKeys,
             ct);
 
+        await CatalogSeedSupport.RefreshUntouchedSeededGroupAsync(
+            db,
+            clock,
+            GroupName,
+            "refresh:v2",
+            items,
+            trackedKeys,
+            ct);
+
         logger.LogInformation(
             "Default categories created: {Created}, skipped: {Skipped}.",
             result.Created,

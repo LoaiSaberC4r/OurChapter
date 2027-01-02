@@ -41,6 +41,7 @@ public static class Errors
             ["canvas.large"] = ("The design exceeds the allowed size", "تجاوز التصميم الحجم المسموح"),
             ["chapter.ambiguous"] = ("Multiple chapters share this name. Choose the chapter by its identifier", "توجد عدة فصول بهذا الاسم. اختر الفصل بواسطة معرّفه"),
             ["capsule.locked"] = ("This capsule is locked", "هذه الكبسولة مغلقة"),
+            ["catalog.asset"] = ("Upload a valid font (.woff2, .woff, .ttf, .otf) or static PNG image within limits", "ارفع ملف خط صالح (.woff2 أو .woff أو .ttf أو .otf) أو صورة PNG صالحة ضمن الحدود"),
             ["catalog.rights"] = ("Confirm permission to publish the artwork", "أكد امتلاك إذن نشر الصورة"),
         ["catalog.definition"] = ("Provide a valid template or theme definition", "أدخل تعريفاً صالحاً للقالب أو النسق"),
             ["catalog.unavailable"] = ("Default categories are unavailable", "الفئات الافتراضية غير متاحة"),

@@ -10,12 +10,20 @@ public sealed partial class OurChapterDbContext
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<Memory> Memories => Set<Memory>();
     public DbSet<CatalogItem> Catalog => Set<CatalogItem>();
+    public DbSet<CatalogAsset> CatalogAssets => Set<CatalogAsset>();
     private void ConfigureLibrary(ModelBuilder b)
     {
         b.Entity<Invitation>().ToTable("Invitations", "couple").HasOne<Space>().WithMany().HasForeignKey(x => x.SpaceId);
         b.Entity<Invitation>().HasIndex(x => x.Digest).IsUnique();
         b.Entity<Invitation>().HasIndex(x => x.SpaceId).IsUnique().HasFilter("[State] = N'pending'");
         b.Entity<CatalogItem>().ToTable("Catalog", "administration");
+        var catAsset = b.Entity<CatalogAsset>();
+        catAsset.ToTable("CatalogAssets", "administration");
+        catAsset.Property(x => x.Kind).HasMaxLength(20);
+        catAsset.Property(x => x.Mime).HasMaxLength(64);
+        catAsset.Property(x => x.FileName).HasMaxLength(160);
+        catAsset.Property(x => x.Hash).HasMaxLength(64);
+        catAsset.HasIndex(x => new { x.Kind, x.Created });
         var asset = b.Entity<Asset>();
         asset.ToTable("Assets", "media");
         asset.Property(x => x.Digest).HasMaxLength(64);

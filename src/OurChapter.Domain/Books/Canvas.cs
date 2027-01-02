@@ -6,6 +6,46 @@ using System.Text.RegularExpressions;
 namespace OurChapter.Domain;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record PageBackground(
+    string Type,
+    string? Color = null,
+    string? From = null,
+    string? To = null,
+    string? Direction = null,
+    int? Angle = null,
+    string? Pattern = null,
+    string? Ink = null)
+{
+    public static readonly IReadOnlySet<string> SupportedPatterns = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "lined-journal", "dot-grid", "linen", "starfield", "parchment-glow"
+    };
+
+    public void Validate()
+    {
+        Rule.Require(Type is "solid" or "gradient" or "pattern", "canvas.color");
+        if (Type == "solid")
+        {
+            Rule.Require(Color != null, "canvas.color");
+            Canvas.CheckColor(Color);
+            return;
+        }
+        if (Type == "gradient")
+        {
+            Rule.Require(From != null && To != null, "canvas.color");
+            Canvas.CheckColor(From);
+            Canvas.CheckColor(To);
+            Rule.Require(Direction is null or "linear" or "radial", "canvas.color");
+            Rule.Require(Angle is null or (>= 0 and <= 360), "canvas.color");
+            return;
+        }
+        Rule.Require(Color != null && Pattern != null && SupportedPatterns.Contains(Pattern), "canvas.color");
+        Canvas.CheckColor(Color);
+        Canvas.CheckColor(Ink);
+    }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record Appearance(double Opacity = 1, double Radius = 0, bool Shadow = false, bool FlipX = false, bool FlipY = false,
     string Fit = "contain", double PanX = .5, double PanY = .5, double Zoom = 1, bool Locked = false, bool Hidden = false,
     Guid? Group = null, string Direction = "auto", double LineHeight = 1.5, double Spacing = 0, double Seconds = 1)
@@ -33,20 +73,50 @@ public sealed record Element(Guid Id, string Kind, double X, double Y, double Wi
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Attachment[]? Attachments = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Panorama = false)
 {
-    // Schema 1 stores the artwork itself (a named primitive or literal glyphs)
-    // in Icon. Never interpret this field as markup, a URL or a live catalog ID.
-    public string? Primitive() => Kind switch
+    public static readonly IReadOnlySet<string> FramePrimitives = new HashSet<string>(StringComparer.Ordinal)
     {
-        "frame" => Icon is "ellipse" or "round" ? "oval-frame" : "frame",
-        "shape" or "sticker" or "decoration" => Icon switch
-        {
-            "rectangle" or "ellipse" or "triangle" or "diamond" or "star" or "heart" => Icon,
-            null or "" when Kind == "shape" => "rectangle",
-            null or "" when Text == null => Kind == "sticker" ? "star" : "flourish",
-            _ => null
-        },
-        _ => null
+        "rectangle", "ellipse", "round", "frame", "oval-frame",
+        "polaroid", "double-gold", "photo-corners", "arch", "postage-stamp", "filmstrip", "ornate-corner"
     };
+
+    public static readonly IReadOnlySet<string> ArtworkPrimitives = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "rectangle", "ellipse", "triangle", "diamond", "star", "heart", "flourish",
+        "rings", "wax-letter", "wax-seal", "washi-tape", "camera", "compass",
+        "crescent-stars", "hand-heart", "rose", "butterfly", "paper-plane", "coffee",
+        "chapter-divider", "botanical-wreath", "constellation-arc", "filigree-corner",
+        "sparkle-cluster", "wave-flourish", "olive-branch", "crown"
+    };
+
+    public Guid? CustomAssetId() =>
+        Icon != null && Icon.StartsWith("asset:", StringComparison.Ordinal) &&
+        Guid.TryParseExact(Icon[6..], "D", out var id) && id != Guid.Empty
+            ? id
+            : null;
+
+    // Stores a validated named vector primitive, an authenticated catalog PNG reference
+    // ("asset:<guid>"), or literal glyphs in Icon. Never interpret as markup or external URL.
+    public string? Primitive()
+    {
+        if (CustomAssetId().HasValue) return null;
+        return Kind switch
+        {
+            "frame" => Icon switch
+            {
+                "ellipse" or "round" or "oval-frame" => "oval-frame",
+                "polaroid" or "double-gold" or "photo-corners" or "arch" or "postage-stamp" or "filmstrip" or "ornate-corner" => Icon,
+                _ => "frame"
+            },
+            "shape" or "sticker" or "decoration" => Icon switch
+            {
+                not null when ArtworkPrimitives.Contains(Icon) => Icon,
+                null or "" when Kind == "shape" => "rectangle",
+                null or "" when Text == null => Kind == "sticker" ? "star" : "flourish",
+                _ => null
+            },
+            _ => null
+        };
+    }
 
     public void Validate()
     {
@@ -56,7 +126,7 @@ public sealed record Element(Guid Id, string Kind, double X, double Y, double Wi
         Rule.Require(X is >= -10000 and <= 10000 && Y is >= -10000 and <= 10000 && Width is > 0 and <= 10000 && Height is > 0 and <= 10000 &&
             Rotation is >= -360 and <= 360 && FontSize is >= 4 and <= 512 && Alignment is "start" or "center" or "end", "canvas.bounds");
         Rule.Require(Kind is not ("photo" or "video" or "audio") ? Media == null : Media.HasValue);
-        Rule.Require(Font is null or "sans-serif" or "serif" or "monospace" && (Text?.Length ?? 0) <= 20000 && (Icon?.Length ?? 0) <= 128);
+        Rule.Require(Canvas.ValidFont(Font) && (Text?.Length ?? 0) <= 20000 && (Icon?.Length ?? 0) <= 128);
         Rule.Require(Volume is >= 0 and <= 1, "playback.volume");
         Rule.Require(Animation is null or "fade" or "slide" or "zoom" or "pulse");
         Rule.Require(Link == null || Uri.TryCreate(Link, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "");
@@ -72,11 +142,50 @@ public sealed record Canvas(Guid Id, int Width, int Height, Element[] Elements, 
     string? Transition = null, Guid? Audio = null, int Schema = 1, Guid? SourceMemory = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PageDetails? Details = null)
 {
+    public static readonly IReadOnlySet<string> BuiltInFonts = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "sans-serif", "serif", "monospace",
+        "aref-ruqaa", "el-messiri", "amiri", "tajawal", "cairo", "reem-kufi", "marhey", "noto-naskh", "noto-sans-arabic",
+        "lora", "inter", "caveat", "playfair-display", "dancing-script", "jetbrains-mono"
+    };
+
+    public static Guid? CustomFontAssetId(string? value) =>
+        value != null && value.StartsWith("custom:", StringComparison.Ordinal) &&
+        Guid.TryParseExact(value[7..], "D", out var id) && id != Guid.Empty
+            ? id
+            : null;
+
+    public static bool ValidFont(string? value) =>
+        value == null || BuiltInFonts.Contains(value) || CustomFontAssetId(value).HasValue;
+
     public static void CheckColor(string? value) => Rule.Require(value == null || Regex.IsMatch(value, @"\A#[0-9A-Fa-f]{6}\z"), "canvas.color");
+
+    public static PageBackground? TryParseBackground(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (Regex.IsMatch(value, @"\A#[0-9A-Fa-f]{6}\z"))
+            return new PageBackground("solid", Color: value);
+        if (!value.StartsWith('{') || value.Length > 512) return null;
+        try
+        {
+            var bg = JsonSerializer.Deserialize<PageBackground>(value, JsonSerializerOptions.Web);
+            if (bg == null) return null;
+            bg.Validate();
+            return bg;
+        }
+        catch { return null; }
+    }
+
+    public static void CheckBackground(string? value)
+    {
+        if (value == null) return;
+        Rule.Require(TryParseBackground(value) != null, "canvas.color");
+    }
+
     public void Validate()
     {
         Rule.Require(((Schema == 1 && Details == null) || (Schema == 2 && Details is { Volume: >= 0 and <= 1, CoverSide: null or "front" or "back" })) && Id != Guid.Empty && Width is > 0 and <= 10000 && Height is > 0 and <= 10000 && Elements is { Length: <= 500 });
-        CheckColor(Background);
+        CheckBackground(Background);
         Rule.Require(Transition is null or "fade" or "turn" or "flip" or "slide" && (Chapter?.Length ?? 0) <= 200);
         Rule.Require(Elements!.Count(e => e?.Panorama == true) <= 1);
         foreach (var item in Elements!)

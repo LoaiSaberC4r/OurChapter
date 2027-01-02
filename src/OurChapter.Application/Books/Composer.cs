@@ -49,7 +49,10 @@ internal static class Composer
         var pages = new List<Canvas>();
         var colors = theme ?? new Palette("#FFFFFF", "#202020", "sans-serif");
         Element TextBox(string text, int y, int h, int point, string? field = null) =>
-            new(Guid.NewGuid(), "text", 40, y, width - 80, h, 2, Text: text, Color: colors.Text, Font: colors.Font, FontSize: point, SourceField: field);
+            new(Guid.NewGuid(), "text", 40, y, width - 80, h, 2, Text: text,
+                Color: field == "date" ? colors.Accent ?? colors.Text : colors.Text,
+                Font: field == "title" ? colors.HeadingFont ?? colors.Font : colors.Font,
+                FontSize: point, SourceField: field);
         IEnumerable<Canvas> MakePages(Memory memory, Placement? placement = null)
         {
             var ordered = memory.Photos.OrderByDescending(p => p.AssetId == memory.Primary).ThenBy(p => p.Position).Select(p => p.AssetId).ToList();
