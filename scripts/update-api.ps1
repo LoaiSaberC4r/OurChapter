@@ -62,13 +62,14 @@ $rows = foreach ($path in $spec.paths.Keys | Sort-Object) {
         $output = Get-ContractLabel $op.responses[$status].content.'application/json'.schema
         if ($verb -eq 'put' -and $path -match '/uploads/') {$body = "bytes (id, offset)"}
         if ($verb -eq 'post' -and $path -eq '/api/v1/imports') {$body = "bytes (operation, format)"}
-        if ($verb -eq 'get' -and $path -match '(/download|/image|/media/\{id\}|/media/\{file\})$') {$output = "stream"}
+        if ($verb -eq 'post' -and $path -eq '/api/v1/admin/catalog/assets') {$body = "bytes (kind, rightsConfirmed, fileName)"}
+        if ($verb -eq 'get' -and $path -match '(/download|/image|/media/\{id\}|/media/\{file\}|/catalog/assets/\{id\})$') {$output = "stream"}
         if ($path -eq '/api/v1/categories/default-image') {$output = "image/svg+xml"}
         if ($op.responses.Contains("206")) {$status = "200/206"}
         "| $($verb.ToUpperInvariant()) | $path | $access | $body | $status $output |"
     }
 }
-if ($rows.Count -ne 224) {throw "Unexpected v1 operation count $($rows.Count)"}
+if ($rows.Count -ne 226) {throw "Unexpected v1 operation count $($rows.Count)"}
 @("# REST operation inventory", "", "The $($rows.Count) operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.", "", "| Method | Route | Required access | Input | Success |","|---|---|---|---|---|") + $rows |
     Set-Content (Join-Path $directory 'Operations.md') -Encoding utf8
 $target = Join-Path $directory 'openapi-v1.json'
