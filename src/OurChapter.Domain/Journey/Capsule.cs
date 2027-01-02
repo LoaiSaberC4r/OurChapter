@@ -68,13 +68,17 @@ public sealed class Interaction : Versioned, ITenant
     public Guid? Owner { get; init; }
     private string? body;
     public string? Body { get => body; init => body = value; }
+    private Guid? mediaId;
+    public Guid? MediaId { get => mediaId; init => mediaId = value; }
     public DateTimeOffset? Edited { get; private set; }
 
-    public void Amend(int version, string? text, DateTimeOffset now)
+    public void Amend(int version, string? text, DateTimeOffset now, Guid? media = null, bool clearMedia = false)
     {
-        Rule.Require(Kind is "comment" or "reaction" && Body != null, "missing", 404);
+        Rule.Require(Kind is "comment" or "reaction" && (Body != null || MediaId != null), "missing", 404);
         Advance(version);
         body = text;
+        if (clearMedia) mediaId = null;
+        else if (media.HasValue) mediaId = media;
         Edited = now;
     }
     public DateTimeOffset At { get; init; }

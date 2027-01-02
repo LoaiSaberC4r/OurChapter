@@ -2,9 +2,9 @@ using OurChapter.Application.Publishing;
 using OurChapter.Application.Books;
 namespace OurChapter.Application.Journey;
 
-public sealed record InteractionInput(string Resource, Guid Target, string Kind, string? Body = null, Guid? Parent = null, int? Version = null);
-public sealed record CommentEdit(int Version, string Body);
-public sealed record InteractionView(Guid Id, Guid UserId, string Kind, string? Body, Guid? Parent, DateTimeOffset At, int Version, DateTimeOffset? Edited, string? Author);
+public sealed record InteractionInput(string Resource, Guid Target, string Kind, string? Body = null, Guid? Parent = null, int? Version = null, Guid? MediaId = null);
+public sealed record CommentEdit(int Version, string? Body = null, Guid? MediaId = null, bool ClearMedia = false);
+public sealed record InteractionView(Guid Id, Guid UserId, string Kind, string? Body, Guid? Parent, DateTimeOffset At, int Version, DateTimeOffset? Edited, string? Author, Guid? AuthorAvatarId = null, Guid? MediaId = null);
 public sealed record NoticeView(Guid Id, Guid Source, string Message, bool Read, DateTimeOffset At, string Kind, Guid? Resource);
 public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRealtime realtime, Library.IAtomic atomic) : ISlice
 {
@@ -18,9 +18,25 @@ public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRe
         {
             await Check(data.Target, data.Resource, ct);
             Require(data.Kind is "comment" or "reaction" or "favorite" or "shared-favorite");
-            Require(data.Parent == null || data.Kind == "comment" && await db.Interactions.AnyAsync(x => x.Id == data.Parent && x.Body != null && x.Kind == "comment" && x.SpaceId == actor.Space &&
+            Require(data.Parent == null || data.Kind == "comment" && await db.Interactions.AnyAsync(x => x.Id == data.Parent && (x.Body != null || x.MediaId != null) && x.Kind == "comment" && x.SpaceId == actor.Space &&
                 x.Target == data.Target && x.Resource == data.Resource, ct), "parent.invalid");
-            var value = data.Kind switch { "comment" => Text(data.Body, 4000), "reaction" => Text(data.Body, 32), _ => null };
+            string? value;
+            Guid? mediaId = null;
+            if (data.Kind == "comment")
+            {
+                if (data.MediaId is Guid attached)
+                {
+                    await Library.Assets.RequireReady(db, actor.Space, [attached], "photo", ct);
+                    mediaId = attached;
+                }
+                value = string.IsNullOrWhiteSpace(data.Body) ? null : Text(data.Body, 4000);
+                Require(value != null || mediaId != null, "comment.empty");
+            }
+            else
+            {
+                Require(data.MediaId == null, "media.unsupported");
+                value = data.Kind == "reaction" ? Text(data.Body, 32) : null;
+            }
             if (data.Kind != "comment")
             {
                 if (data.Kind == "reaction")
@@ -46,6 +62,7 @@ public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRe
                 Resource = data.Resource,
                 Target = data.Target,
                 Body = value,
+                MediaId = mediaId,
                 Owner = data.Kind == "shared-favorite" ? Guid.Empty : actor.User,
                 Parent = data.Parent,
                 At = clock.GetUtcNow()
@@ -69,9 +86,28 @@ public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRe
         var rows = await db.Interactions.AsNoTracking().Where(x => x.SpaceId == actor.Space && x.Target == target && x.Resource == resource &&
             (x.Kind != "favorite" || x.UserId == actor.User)).OrderByDescending(x => x.At).ThenBy(x => x.Id)
             .Skip(Math.Max(offset, 0)).Take(50).ToListAsync(ct);
-        var names = await db.MemberDisplayNames(actor.Space, rows.Select(x => x.UserId).Distinct().ToArray(), ct);
-        return rows.Select(x => new InteractionView(x.Id, x.UserId, x.Kind, x.Body, x.Parent, x.At, x.Version, x.Edited,
-            names.GetValueOrDefault(x.UserId))).ToList();
+        var userIds = rows.Select(x => x.UserId).Distinct().ToArray();
+        var names = await db.MemberDisplayNames(actor.Space, userIds, ct);
+        var avatars = await db.MemberAvatars(actor.Space, userIds, ct);
+        var mediaIds = rows.Where(x => x.MediaId != null).Select(x => x.MediaId!.Value).Distinct().ToArray();
+        var readyMedia = mediaIds.Length == 0
+            ? new HashSet<Guid>()
+            : (await db.Assets.AsNoTracking()
+                .Where(a => a.SpaceId == actor.Space && a.Scope == "shared" && a.Kind == "photo" && a.State == "ready" && a.Deleted == null && mediaIds.Contains(a.Id))
+                .Select(a => a.Id)
+                .ToListAsync(ct)).ToHashSet();
+        return rows.Select(x => new InteractionView(
+            x.Id,
+            x.UserId,
+            x.Kind,
+            x.Body,
+            x.Parent,
+            x.At,
+            x.Version,
+            x.Edited,
+            names.GetValueOrDefault(x.UserId),
+            avatars.TryGetValue(x.UserId, out var avatarId) ? avatarId : null,
+            x.MediaId is Guid mid && readyMedia.Contains(mid) ? mid : null)).ToList();
     }
     public async Task<Receipt> Edit(Guid id, CommentEdit input, CancellationToken ct)
     {
@@ -80,7 +116,14 @@ public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRe
             var row = Found(await db.Interactions.SingleOrDefaultAsync(x => x.SpaceId == actor.Space &&
                 x.Id == id && x.Kind == "comment" && x.UserId == actor.User, ct));
             await Check(row.Target, row.Resource, ct);
-            row.Amend(input.Version, Text(input.Body, 4000), clock.GetUtcNow());
+            var text = string.IsNullOrWhiteSpace(input.Body) ? null : Text(input.Body, 4000);
+            Guid? nextMedia = input.ClearMedia ? null : (input.MediaId ?? row.MediaId);
+            if (!input.ClearMedia && input.MediaId is Guid updatedMedia && updatedMedia != row.MediaId)
+            {
+                await Library.Assets.RequireReady(db, actor.Space, [updatedMedia], "photo", ct);
+            }
+            Require(text != null || nextMedia != null, "comment.empty");
+            row.Amend(input.Version, text, clock.GetUtcNow(), input.MediaId, input.ClearMedia);
             return row;
         }, ct);
         await realtime.Publish(new(actor.Space, item.Target, 1, item.Kind), ct);
@@ -95,7 +138,7 @@ public sealed class Interactions(IStore db, Actor actor, TimeProvider clock, IRe
             await Check(row.Target, row.Resource, ct);
             if (version.HasValue) row.Expect(version.Value);
             if (row.Kind == "comment" && await db.Interactions.AnyAsync(x => x.SpaceId == actor.Space && x.Parent == id, ct))
-                row.Amend(row.Version, null, clock.GetUtcNow());
+                row.Amend(row.Version, null, clock.GetUtcNow(), clearMedia: true);
             else db.Interactions.Remove(row);
             return row;
         }, ct);

@@ -31,4 +31,41 @@ public class CapsuleTests
         Assert.Throws<Rule>(() => c.Open(user, now.AddHours(1)));
         Assert.Equal("letter", c.Open(other, now.AddHours(1)).Letter);
     }
+
+    [Fact]
+    public void CommentMediaLifecycleAmendAndSoftDelete()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var firstMedia = Guid.NewGuid();
+        var secondMedia = Guid.NewGuid();
+        var comment = new Interaction
+        {
+            SpaceId = Guid.NewGuid(),
+            UserId = Guid.NewGuid(),
+            Target = Guid.NewGuid(),
+            Resource = "memory",
+            Kind = "comment",
+            Body = null,
+            MediaId = firstMedia,
+            At = now
+        };
+
+        // Photo-only comment can be amended with text + replacement photo
+        comment.Amend(1, "With caption", now.AddMinutes(1), secondMedia);
+        Assert.Equal(2, comment.Version);
+        Assert.Equal("With caption", comment.Body);
+        Assert.Equal(secondMedia, comment.MediaId);
+
+        // Removing photo while keeping text
+        comment.Amend(2, "Text only now", now.AddMinutes(2), clearMedia: true);
+        Assert.Equal(3, comment.Version);
+        Assert.Equal("Text only now", comment.Body);
+        Assert.Null(comment.MediaId);
+
+        // Soft-deleting clears both text and media; subsequent amend throws 404 rule
+        comment.Amend(3, null, now.AddMinutes(3), clearMedia: true);
+        Assert.Null(comment.Body);
+        Assert.Null(comment.MediaId);
+        Assert.Throws<Rule>(() => comment.Amend(4, "Revive", now.AddMinutes(4)));
+    }
 }

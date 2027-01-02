@@ -244,10 +244,20 @@ public sealed class Assets(IStore db, Actor actor, IObjects storage, StorageLimi
     }
     public async Task<Download> Read(Guid id, bool preview, bool original, CancellationToken ct, bool playback = false, string? size = null)
     {
-        var asset = Found(await db.Assets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Scope != "capsule" &&
-            x.Deleted == null && x.State == "ready" && (x.SpaceId == actor.Tenant && x.SpaceId != null || x.SpaceId == null && x.UserId == actor.User), ct));
-        Task<bool> Available(CancellationToken token) => db.Assets.AsNoTracking().AnyAsync(x => x.Id == id && x.State == "ready" &&
-            x.Deleted == null && x.Scope != "capsule" && (x.SpaceId != null && x.SpaceId == actor.Tenant || x.SpaceId == null && x.UserId == actor.User), token);
+        var asset = await db.Assets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Scope != "capsule" &&
+            x.Deleted == null && x.State == "ready" &&
+            (x.SpaceId == actor.Tenant && x.SpaceId != null || x.SpaceId == null && x.UserId == actor.User), ct);
+        if (asset == null && actor.Tenant is Guid tenantId)
+            asset = await db.SpaceMemberAvatar(tenantId, id, ct);
+        asset = Found(asset);
+        async Task<bool> Available(CancellationToken token)
+        {
+            if (await db.Assets.AsNoTracking().AnyAsync(x => x.Id == id && x.State == "ready" &&
+                x.Deleted == null && x.Scope != "capsule" &&
+                (x.SpaceId != null && x.SpaceId == actor.Tenant || x.SpaceId == null && x.UserId == actor.User), token))
+                return true;
+            return actor.Tenant is Guid sid && await db.SpaceMemberAvatar(sid, id, token) != null;
+        }
         Require(!(original && (preview || playback)) && !(preview && playback));
         if (size != null)
         {

@@ -114,6 +114,29 @@ public sealed partial class OurChapterDbContext
             select new { u.Id, u.DisplayName }
         ).ToDictionaryAsync(x => x.Id, x => x.DisplayName, ct);
     }
+    public async Task<Dictionary<Guid, Guid>> MemberAvatars(Guid space, IEnumerable<Guid> userIds, CancellationToken ct)
+    {
+        var ids = userIds.Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        return await (
+            from m in Members.AsNoTracking()
+            join u in Users.AsNoTracking() on m.UserId equals u.Id
+            join a in Assets.IgnoreQueryFilters(["ActorVisibility"]).AsNoTracking() on u.AvatarMediaId equals a.Id
+            where m.SpaceId == space && ids.Contains(m.UserId) && !u.ErasureRequested &&
+                u.AvatarMediaId != null && a.Kind == "photo" && a.State == "ready" && a.Deleted == null && a.Scope != "capsule" &&
+                ((a.SpaceId == null && a.UserId == u.Id) || (a.SpaceId == space && a.Scope == "shared"))
+            select new { u.Id, AvatarId = u.AvatarMediaId!.Value }
+        ).ToDictionaryAsync(x => x.Id, x => x.AvatarId, ct);
+    }
+    public Task<Asset?> SpaceMemberAvatar(Guid space, Guid assetId, CancellationToken ct) => (
+        from m in Members.AsNoTracking()
+        join u in Users.AsNoTracking() on m.UserId equals u.Id
+        join a in Assets.IgnoreQueryFilters(["ActorVisibility"]).AsNoTracking() on u.AvatarMediaId equals a.Id
+        where m.SpaceId == space && !u.ErasureRequested && u.AvatarMediaId == assetId &&
+            a.Kind == "photo" && a.State == "ready" && a.Deleted == null && a.Scope != "capsule" &&
+            ((a.SpaceId == null && a.UserId == u.Id) || (a.SpaceId == space && a.Scope == "shared"))
+        select a
+    ).FirstOrDefaultAsync(ct);
     public DbSet<Operation> Operations => Set<Operation>();
     public DbSet<OperationItem> OperationItems => Set<OperationItem>();
     public DbSet<Artifact> Artifacts => Set<Artifact>();
