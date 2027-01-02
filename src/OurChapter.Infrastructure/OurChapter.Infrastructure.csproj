@@ -22,5 +22,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Persistence\Seeding\Data\CategoryArtwork\*.png"
                       LogicalName="OurChapter.Infrastructure.CategoryArtwork.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Publishing\Fonts\*.woff2"
+                      LogicalName="OurChapter.Infrastructure.PrintFonts.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

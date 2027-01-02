@@ -15,6 +15,8 @@ public static class GovernanceRoutes
         api.MapGet("/privacy/{id:guid}", (Guid id, Recovery h, CancellationToken ct) => h.Privacy(id, ct));
         api.MapPost("/privacy", async (PrivacyInput r, Recovery h, CancellationToken ct) => TypedResults.Accepted((string?)null, await h.Restrict(r, ct)));
         api.MapGet("/catalog", (IAdministration h, CancellationToken ct) => h.Catalog(false, ct));
+        api.MapGet("/catalog/assets/{id:guid}", async (Guid id, IAdministration h, CancellationToken ct) => LibraryRoutes.File(await h.ReadCatalogAsset(id, ct)))
+            .Download("font/woff2", "font/woff", "font/ttf", "font/otf", "image/png");
         api.MapPost("/support", (string topic, IAdministration h, CancellationToken ct) => h.Support(topic, ct));
         api.MapGet("/support", (int? offset, IAdministration h, CancellationToken ct) => h.Tickets(false, offset ?? 0, ct));
         var admin = api.MapGroup("/admin").WithTags("Administration");
@@ -67,6 +69,9 @@ public static class GovernanceRoutes
         catalog.MapGet("/", (IAdministration h, CancellationToken ct) => h.Catalog(true, ct));
         catalog.MapPost("/", (CatalogInput r, IAdministration h, CancellationToken ct) => h.Publish(null, DesignItem(r), ct));
         catalog.MapPut("/{id:guid}", (Guid id, CatalogInput r, IAdministration h, CancellationToken ct) => h.Publish(id, DesignItem(r), ct));
+        catalog.MapPost("/assets", (string kind, bool rightsConfirmed, string? fileName, HttpRequest r, IAdministration h, CancellationToken ct) =>
+            h.UploadCatalogAsset(kind, rightsConfirmed, fileName, r.ContentLength, r.Body, ct))
+            .Accepts<Stream>("application/octet-stream");
         admin.MapGet("/statistics", (IAdministration h, CancellationToken ct) => h.Stats(ct)).RequireAuthorization(p => p.RequireClaim("permission", "platform.read"));
         admin.MapGet("/stats", (IAdministration h, CancellationToken ct) => h.Stats(ct)).RequireAuthorization(p => p.RequireClaim("permission", "platform.read"));
         admin.MapGet("/audit", (int? offset, IAdministration h, CancellationToken ct) => h.Audit(offset ?? 0, ct)).RequireAuthorization(p => p.RequireClaim("permission", "audit.read"));

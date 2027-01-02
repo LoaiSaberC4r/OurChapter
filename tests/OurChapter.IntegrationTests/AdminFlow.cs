@@ -136,4 +136,106 @@ public sealed partial class Flows
         Assert.Equal(new[] { "oval-frame", "heart", "heart" }, decorated.Elements.Skip(1).Select(e => e.Primitive()));
         Assert.Equal(HttpStatusCode.Forbidden, (await editor.GetAsync(Api + path, Ct)).StatusCode);
     }
+
+    [Fact]
+    public async Task RichCatalogAssetsCustomFontsThemesAndBackgroundsWorkEndToEnd()
+    {
+        using var adminClient = FreshClient();
+        using var userClient = FreshClient();
+        await SignedIn(Address(), adminClient);
+        var adminId = (await adminClient.GetFromJsonAsync<Profile>(Api + "account", Ct))!.Id;
+        var (_, _, memory) = await WithMemory(userClient);
+        var book = await Create(userClient, "books/quick", new QuickBook(Guid.NewGuid(), "Rich Catalog Book", [memory.Id]));
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
+            db.UserClaims.Add(new IdentityUserClaim<Guid> { ClaimType = "permission", ClaimValue = "catalog.manage", UserId = adminId });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        // 1. Reject invalid font magic bytes and missing rights confirmation
+        using (var badContent = new ByteArrayContent("not-a-valid-font-payload"u8.ToArray()))
+        {
+            badContent.Headers.ContentType = new("application/octet-stream");
+            Assert.Equal(HttpStatusCode.BadRequest,
+                (await adminClient.PostAsync(Api + "admin/catalog/assets?kind=font&rightsConfirmed=true&fileName=bad.woff2", badContent, Ct)).StatusCode);
+        }
+
+        var woff2Bytes = new byte[64];
+        "wOF2"u8.CopyTo(woff2Bytes);
+        using (var noRights = new ByteArrayContent(woff2Bytes))
+        {
+            noRights.Headers.ContentType = new("application/octet-stream");
+            Assert.Equal(HttpStatusCode.BadRequest,
+                (await adminClient.PostAsync(Api + "admin/catalog/assets?kind=font&rightsConfirmed=false&fileName=test.woff2", noRights, Ct)).StatusCode);
+        }
+
+        // 2. Upload valid custom font and verify authenticated download + publishing + theme reference
+        CatalogAssetView fontAsset;
+        using (var fontPayload = new ByteArrayContent(woff2Bytes))
+        {
+            fontPayload.Headers.ContentType = new("application/octet-stream");
+            var upRes = await adminClient.PostAsync(Api + "admin/catalog/assets?kind=font&rightsConfirmed=true&fileName=DiwaniCustom.woff2", fontPayload, Ct);
+            upRes.EnsureSuccessStatusCode();
+            fontAsset = (await upRes.Content.ReadFromJsonAsync<CatalogAssetView>(Ct))!;
+        }
+        Assert.Equal("font", fontAsset.Kind);
+        Assert.Equal("font/woff2", fontAsset.Mime);
+
+        var downloadedFont = await userClient.GetAsync(Api + $"catalog/assets/{fontAsset.Id}", Ct);
+        downloadedFont.EnsureSuccessStatusCode();
+        Assert.Equal(woff2Bytes, await downloadedFont.Content.ReadAsByteArrayAsync(Ct));
+
+        var customFontKey = $"custom:{fontAsset.Id:D}";
+        var publishedFont = await Create(adminClient, "admin/catalog",
+            new CatalogInput("font", "Custom Diwani", "ديواني مخصص", customFontKey, Published: true, RightsConfirmed: true));
+
+        // 3. Publish enhanced theme with accent + headingFont + pattern referencing the custom font
+        var richPalette = new Palette("#120D2C", "#F8F7FF", customFontKey, Accent: "#FDE68A", HeadingFont: "aref-ruqaa", Pattern: "starfield");
+        var publishedTheme = await Create(adminClient, "admin/catalog",
+            new CatalogInput("theme", "Custom Starlight", "نجمة مخصصة", JsonSerializer.Serialize(richPalette, JsonSerializerOptions.Web), Published: true));
+
+        // 4. Publish gradient background & rich SVG frame & custom PNG artwork sticker
+        var gradBg = new PageBackground("gradient", From: "#140E33", To: "#2E1A5E", Direction: "linear", Angle: 145);
+        var publishedBg = await Create(adminClient, "admin/catalog",
+            new CatalogInput("background", "Custom Aurora", "شفق مخصص", JsonSerializer.Serialize(gradBg, JsonSerializerOptions.Web), Published: true));
+
+        var polaroidEl = new Element(Guid.NewGuid(), "frame", 60, 80, 320, 380, 8, Icon: "polaroid", Color: "#FDE68A");
+        var publishedFrame = await Create(adminClient, "admin/catalog",
+            new CatalogInput("frame", "Gold Polaroid", "بولارويد ذهبي", JsonSerializer.Serialize(polaroidEl, JsonSerializerOptions.Web), Published: true));
+
+        var samplePngDataUri = Infrastructure.Persistence.Seeding.Data.DefaultCategorySeedData.LoadArtworkDataUri("01-our-first-moments.png");
+        var pngBytes = Convert.FromBase64String(samplePngDataUri["data:image/png;base64,".Length..]);
+        CatalogAssetView artAsset;
+        using (var artPayload = new ByteArrayContent(pngBytes))
+        {
+            artPayload.Headers.ContentType = new("application/octet-stream");
+            var upArt = await adminClient.PostAsync(Api + "admin/catalog/assets?kind=artwork&rightsConfirmed=true&fileName=custom-sticker.png", artPayload, Ct);
+            upArt.EnsureSuccessStatusCode();
+            artAsset = (await upArt.Content.ReadFromJsonAsync<CatalogAssetView>(Ct))!;
+        }
+        Assert.Equal("artwork", artAsset.Kind);
+        Assert.Equal("image/png", artAsset.Mime);
+
+        var customStickerEl = new Element(Guid.NewGuid(), "sticker", 120, 120, 180, 180, 9, Icon: $"asset:{artAsset.Id:D}", Color: "#FDE68A");
+        var publishedSticker = await Create(adminClient, "admin/catalog",
+            new CatalogInput("sticker", "Custom Seal", "ختم مخصص", JsonSerializer.Serialize(customStickerEl, JsonSerializerOptions.Web), Published: true, RightsConfirmed: true));
+
+        // 5. Apply custom theme, gradient background, polaroid frame, custom sticker, and custom font to a couple's book
+        var loaded = (await userClient.GetFromJsonAsync<BookView>(Api + $"books/{book.Id}", Ct))!;
+        var pageId = loaded.Design.Pages.First().Id;
+        var v = loaded.Version;
+        foreach (var catId in new[] { publishedTheme.Id, publishedBg.Id, publishedFrame.Id, publishedSticker.Id, publishedFont.Id })
+        {
+            var r = await Create(userClient, $"books/{book.Id}/layout", new ApplyLayout(Guid.NewGuid(), v, catId, pageId));
+            v = r.Version;
+        }
+        var finalBook = (await userClient.GetFromJsonAsync<BookView>(Api + $"books/{book.Id}", Ct))!;
+        var finalPage = finalBook.Design.Pages.First();
+        Assert.Contains("\"gradient\"", finalPage.Background);
+        Assert.Contains(finalPage.Elements, e => e.Kind == "frame" && e.Primitive() == "polaroid");
+        Assert.Contains(finalPage.Elements, e => e.Kind == "sticker" && e.CustomAssetId() == artAsset.Id);
+        Assert.Contains(finalPage.Elements, e => e.Kind == "text" && e.Font == customFontKey);
+    }
 }

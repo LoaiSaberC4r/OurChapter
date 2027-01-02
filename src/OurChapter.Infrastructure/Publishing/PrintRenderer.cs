@@ -31,30 +31,8 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         return 25.4 * fraction / mmPerOriginalPixel < 300 - 1e-7;
     }
 
-    private static void Artwork(StringBuilder html, Element element)
-    {
-        var primitive = element.Primitive();
-        // Only fixed, local paths. All coordinates are relative to the saved box.
-        var path = primitive switch
-        {
-            "rectangle" => "M0 0H100V100H0Z",
-            "ellipse" => "M0 50a50 50 0 1 0 100 0a50 50 0 1 0 -100 0",
-            "triangle" => "M50 0L100 100H0Z",
-            "diamond" => "M50 0L100 50L50 100L0 50Z",
-            "star" => "M50 0L62 35L100 36L70 59L81 96L50 74L19 96L30 59L0 36L38 35Z",
-            "heart" => "M50 100C45 90 0 59 0 29C0 0 32 -10 50 16C68 -10 100 0 100 29C100 59 55 90 50 100Z",
-            "flourish" => "M0 50Q32 0 50 50Q68 100 100 50Q68 74 50 50Q32 26 0 50Z",
-            "frame" => "M0 0H100V100H0ZM4 4H96V96H4Z",
-            "oval-frame" => "M0 50a50 50 0 1 0 100 0a50 50 0 1 0 -100 0M4 50a46 46 0 1 0 92 0a46 46 0 1 0 -92 0",
-            _ => null
-        };
-        if (path != null)
-            html.Append("<svg viewBox='0 0 100 100' preserveAspectRatio='none' style='position:absolute;inset:0;width:100%;height:100%'><path fill='currentColor' fill-rule='evenodd' d='")
-                .Append(path).Append("'/></svg>");
-        var literal = element.Text ?? (primitive == null || primitive == "frame" && element.Icon != "rectangle" ? element.Icon : null);
-        if (!string.IsNullOrEmpty(literal))
-            html.Append("<span style='position:relative'>").Append(WebUtility.HtmlEncode(literal)).Append("</span>");
-    }
+    private static void Artwork(StringBuilder html, Element element, string? customAssetKey) =>
+        PrintAssets.AppendArtwork(html, element, customAssetKey);
 
     // The page remains offline with scripts disabled. Only pre-authorized
     // private files enter this isolated context. No filesystem URL handler.
@@ -100,6 +78,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         }
         if (!await page.EvaluateAsync<bool>("Array.from(document.images).every(i => i.complete && i.naturalWidth > 0)").WaitAsync(ct))
             throw new InvalidDataException("Missing printable image.");
+        await page.EvaluateAsync("() => document.fonts ? document.fonts.ready : Promise.resolve()").WaitAsync(ct);
 
         // Match Playwright's print defaults. Limit each base64 message to
         // 32 KiB and close the context before PdfPig opens the seekable part.
@@ -138,10 +117,15 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
         var images = new Dictionary<string, (string Path, string Mime)>();
         var qrIds = pages.SelectMany(p => p.Elements).Select(e => e.Qr).OfType<Guid>().Distinct().ToArray();
         var codes = await Application.Publishing.Publishing.EligibleCodes(db, actor.Space, qrIds).AsNoTracking().ToDictionaryAsync(q => q.Id, ct);
+        var customArtIds = pages.SelectMany(p => p.Elements).Select(e => e.CustomAssetId()).OfType<Guid>().Distinct().ToArray();
+        var customArts = customArtIds.Length == 0
+            ? new Dictionary<Guid, CatalogAsset>()
+            : await db.CatalogAssets.AsNoTracking().Where(x => x.Kind == "artwork" && customArtIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
+        var (fontCss, customFontFamilies) = await PrintAssets.BuildFontFacesAsync(pages, db, files, ct);
         var (w, h) = options.Size switch { "A4" => (210, 297), "A5" => (148, 210), _ => (210, 210) };
         if (options.Landscape) (w, h) = (h, w);
-        var html = new StringBuilder("<!DOCTYPE html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'\">");
-        html.Append($"<style>@page{{size:{w}mm {h}mm;margin:0}}body{{margin:0}}section{{break-after:page;position:relative;width:{w}mm;height:{h}mm;overflow:hidden}}section:last-child{{break-after:auto}}img{{width:100%;height:100%;object-fit:contain}}div{{position:absolute;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}}</style><input type=file multiple hidden>");
+        var html = new StringBuilder("<!DOCTYPE html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content=\"default-src 'none'; img-src data: blob:; font-src data:; style-src 'unsafe-inline'\">");
+        html.Append($"<style>{fontCss}@page{{size:{w}mm {h}mm;margin:0}}body{{margin:0}}section{{break-after:page;position:relative;width:{w}mm;height:{h}mm;overflow:hidden}}section:last-child{{break-after:auto}}img{{width:100%;height:100%;object-fit:contain}}div{{position:absolute;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}}</style><input type=file multiple hidden>");
         var header = html.Length;
         bool warn = false;
         int number = 0, batchPages = 0;
@@ -233,7 +217,7 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
             batchPages++;
             var scale = Math.Min((double)w / page.Width, (double)h / page.Height);
             page.Validate();
-            html.Append($"<section style='background:{page.Background ?? "#ffffff"}'>");
+            html.Append($"<section style='{PrintAssets.PageBackgroundStyle(page.Background)}'>");
             foreach (var element in page.Elements.OrderBy(e => e.Layer))
             {
                 ct.ThrowIfCancellationRequested();
@@ -244,7 +228,8 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                 var extraStyle = style == null ? "" : Invariant($"opacity:{style.Opacity};border-radius:{style.Radius * scale}mm;line-height:{style.LineHeight};letter-spacing:{style.Spacing * scale}mm;box-shadow:{(style.Shadow ? "0 1mm 3mm #0003" : "none")};");
                 if (element.Panorama)
                     extraStyle += element.X == 0 ? "clip-path:inset(0 50% 0 0);" : "clip-path:inset(0 0 0 50%);";
-                html.Append(Invariant($"<div dir='{style?.Direction ?? "auto"}' style='left:{x}mm;top:{y}mm;width:{element.Width * scale}mm;height:{element.Height * scale}mm;transform:rotate({element.Rotation}deg) scale({(style?.FlipX == true ? -1 : 1)},{(style?.FlipY == true ? -1 : 1)});color:{element.Color ?? "#111111"};font:{(element.Italic ? "italic " : "")}{(element.Bold ? "bold " : "")}{element.FontSize * scale}mm {element.Font ?? "sans-serif"};text-align:{element.Alignment};{extraStyle}'>"));
+                var cssFont = PrintAssets.CssFontFamily(element.Font, customFontFamilies);
+                html.Append(Invariant($"<div dir='{style?.Direction ?? "auto"}' style='left:{x}mm;top:{y}mm;width:{element.Width * scale}mm;height:{element.Height * scale}mm;transform:rotate({element.Rotation}deg) scale({(style?.FlipX == true ? -1 : 1)},{(style?.FlipY == true ? -1 : 1)});color:{element.Color ?? "#111111"};font:{(element.Italic ? "italic " : "")}{(element.Bold ? "bold " : "")}{element.FontSize * scale}mm {cssFont};text-align:{element.Alignment};{extraStyle}'>"));
                 if (element.Link != null) html.Append("<a style='color:inherit;text-decoration:none;display:block;height:100%' href=\"").Append(WebUtility.HtmlEncode(element.Link)).Append("\">");
                 if (element.Kind is "photo" or "video")
                 {
@@ -275,7 +260,20 @@ public sealed class PrintRenderer(OurChapterDbContext db, Actor actor, IPrivateV
                     html.Append("<img style='width:100%;height:100%' src='data:image/png;base64,")
                         .Append(Convert.ToBase64String(bytes.Array!, bytes.Offset, bytes.Count)).Append("'>");
                 }
-                else if (element.Kind is "frame" or "shape" or "sticker" or "decoration") Artwork(html, element);
+                else if (element.Kind is "frame" or "shape" or "sticker" or "decoration")
+                {
+                    string? customArtKey = null;
+                    if (element.CustomAssetId() is Guid artId && customArts.TryGetValue(artId, out var artRow))
+                    {
+                        var artPath = files.FilePath(artRow.Id, "catalog");
+                        if (File.Exists(artPath))
+                        {
+                            customArtKey = "ca_" + artRow.Id.ToString("N");
+                            images[customArtKey] = (artPath, artRow.Mime);
+                        }
+                    }
+                    Artwork(html, element, customArtKey);
+                }
                 else html.Append(WebUtility.HtmlEncode(element.PrintFallback ?? element.Text ?? element.Icon ?? (element.Kind switch
                 {
                     "audio" => "♫",

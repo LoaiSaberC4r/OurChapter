@@ -1,10 +1,17 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using OurChapter.Domain;
 namespace OurChapter.Application.Books;
 
 public sealed record ApplyLayout(Guid Operation, int Version, Guid CatalogId, Guid? Page = null);
 public sealed record FeatureSwitch(string Key, bool? Enabled);
-public sealed record Palette(string Background, string Text, string Font);
+public sealed record Palette(
+    string Background,
+    string Text,
+    string Font,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Accent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HeadingFont = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Pattern = null);
 
 public sealed class Layouts(Studio studio, IStore db) : ISlice
 {
@@ -18,18 +25,18 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
         }
         if (kind == "font" && definition != null)
         {
-            Require(definition is "sans-serif" or "serif" or "monospace", "catalog.definition");
+            Require(!string.IsNullOrWhiteSpace(definition) && Canvas.ValidFont(definition), "catalog.definition");
             return;
         }
         if (kind is "background" or "sticker" or "decoration" or "frame" && definition != null)
         {
-            if (kind == "background") Canvas.CheckColor(definition);
+            if (kind == "background") Canvas.CheckBackground(definition);
             else
             {
                 var element = Found(JsonSerializer.Deserialize<Element>(definition, JsonSerializerOptions.Web));
                 element.Validate();
                 Require(element.Kind == kind && element.Link == null && element.Media == null && element.Qr == null &&
-                    element.SourceField == null && element.Icon?.Length is > 0 and <= 32, "catalog.definition");
+                    element.SourceField == null && element.Icon?.Length is > 0 and <= 48, "catalog.definition");
             }
             return;
         }
@@ -67,14 +74,27 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
         return current with { Background = template.Background ?? current.Background, Elements = elements.ToArray() };
     }
 
-    private static Palette Theme(string json)
+    public static Palette Theme(string json)
     {
         var palette = JsonSerializer.Deserialize<Palette>(json, JsonSerializerOptions.Web) ?? throw new Rule("catalog.definition");
-        Require(palette.Background != null && palette.Text != null && palette.Font is "sans-serif" or "serif" or "monospace",
+        Require(palette.Background != null && palette.Text != null &&
+            !string.IsNullOrWhiteSpace(palette.Font) && Canvas.ValidFont(palette.Font) &&
+            (palette.HeadingFont == null || (!string.IsNullOrWhiteSpace(palette.HeadingFont) && Canvas.ValidFont(palette.HeadingFont))) &&
+            (palette.Pattern == null || palette.Pattern == "none" || PageBackground.SupportedPatterns.Contains(palette.Pattern)),
             "catalog.definition");
-        Canvas.CheckColor(palette.Background);
+        Canvas.CheckBackground(palette.Background);
         Canvas.CheckColor(palette.Text);
+        Canvas.CheckColor(palette.Accent);
         return palette;
+    }
+
+    private static string ResolveThemeBackground(Palette palette)
+    {
+        if (string.IsNullOrEmpty(palette.Pattern) || palette.Pattern == "none") return palette.Background;
+        if (palette.Background.StartsWith('{')) return palette.Background;
+        return JsonSerializer.Serialize(
+            new PageBackground("pattern", Color: palette.Background, Pattern: palette.Pattern, Ink: palette.Accent ?? palette.Text),
+            JsonSerializerOptions.Web);
     }
 
     public async Task<Receipt> Apply(Guid book, ApplyLayout command, CancellationToken ct)
@@ -105,13 +125,24 @@ public sealed class Layouts(Studio studio, IStore db) : ISlice
         else if (catalog.Kind == "theme")
         {
             var palette = Theme(json);
+            var pageBg = ResolveThemeBackground(palette);
             next = current.Design with
             {
                 Theme = key,
                 Pages = pages.Select(page => page with
                 {
-                    Background = palette.Background,
-                    Elements = page.Elements.Select(e => e.Kind == "text" ? e with { Font = palette.Font, Color = palette.Text } : e).ToArray()
+                    Background = pageBg,
+                    Elements = page.Elements.Select(e => e.Kind switch
+                    {
+                        "text" => e with
+                        {
+                            Font = e.FontSize >= 24 && palette.HeadingFont != null ? palette.HeadingFont : palette.Font,
+                            Color = palette.Text
+                        },
+                        "date" => e with { Font = palette.Font, Color = palette.Accent ?? palette.Text },
+                        "frame" or "decoration" when palette.Accent != null => e with { Color = palette.Accent },
+                        _ => e
+                    }).ToArray()
                 }).ToArray()
             };
         }

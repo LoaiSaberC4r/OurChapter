@@ -153,7 +153,7 @@ public sealed partial class Flows
 
                 // Catalog counts & validation
                 var catalog = await db.Catalog.AsNoTracking().ToListAsync(Ct);
-                Assert.Equal(48, catalog.Count);
+                Assert.Equal(103, catalog.Count);
                 Assert.All(catalog, item =>
                 {
                     Assert.True(item.Published);
@@ -164,13 +164,13 @@ public sealed partial class Flows
 
                 var byKind = catalog.GroupBy(x => x.Kind).ToDictionary(g => g.Key, g => g.ToList());
                 Assert.Equal(20, byKind["category"].Count);
-                Assert.Equal(6, byKind["template"].Count);
-                Assert.Equal(6, byKind["theme"].Count);
-                Assert.Single(byKind["frame"]);
-                Assert.Single(byKind["sticker"]);
-                Assert.Single(byKind["decoration"]);
-                Assert.Single(byKind["background"]);
-                Assert.Equal(3, byKind["font"].Count);
+                Assert.Equal(10, byKind["template"].Count);
+                Assert.Equal(8, byKind["theme"].Count);
+                Assert.Equal(8, byKind["frame"].Count);
+                Assert.Equal(12, byKind["sticker"].Count);
+                Assert.Equal(8, byKind["decoration"].Count);
+                Assert.Equal(10, byKind["background"].Count);
+                Assert.Equal(18, byKind["font"].Count);
                 Assert.Equal(6, byKind["space-theme"].Count);
                 Assert.Equal(3, byKind["setting"].Count);
 
@@ -207,7 +207,7 @@ public sealed partial class Flows
             var grants = await client.GetFromJsonAsync<string[]>(Api + "admin/permissions", Ct);
             Assert.Equal(14, grants!.Length);
             var adminCatalog = await client.GetFromJsonAsync<CatalogView[]>(Api + "admin/catalog", Ct);
-            Assert.Equal(45, adminCatalog!.Length);
+            Assert.Equal(100, adminCatalog!.Length);
             var adminSettings = await client.GetFromJsonAsync<CatalogView[]>(Api + "admin/settings", Ct);
             Assert.Equal(3, adminSettings!.Length);
         }
@@ -292,7 +292,7 @@ public sealed partial class Flows
                 await using var scope = secondHost.Services.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
 
-                Assert.Equal(48, await db.Catalog.CountAsync(Ct));
+                Assert.Equal(103, await db.Catalog.CountAsync(Ct));
                 Assert.Equal(2, await db.Users.CountAsync(Ct));
 
                 // Revoked permission NOT restored
@@ -331,7 +331,7 @@ public sealed partial class Flows
                 await using var scope = thirdHost.Services.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
                 Assert.Equal(0, await db.Catalog.CountAsync(x => x.Kind == "category" && x.Published, Ct));
-                Assert.Equal(48, await db.Catalog.CountAsync(Ct));
+                Assert.Equal(103, await db.Catalog.CountAsync(Ct));
                 Assert.True((await db.Users.AsNoTracking().SingleAsync(u => u.Id == adminId, Ct)).Suspended);
                 Assert.Contains(logs3.Messages, m => m.Contains("catalog.unavailable", StringComparison.Ordinal));
             }
@@ -366,7 +366,7 @@ public sealed partial class Flows
                     Assert.Empty(await db.Database.GetPendingMigrationsAsync(Ct));
                     Assert.Equal(0, await db.Users.CountAsync(Ct));
                     Assert.Equal(0, await db.Catalog.CountAsync(x => x.Kind == "font", Ct));
-                    Assert.Equal(45, await db.Catalog.CountAsync(Ct));
+                    Assert.Equal(85, await db.Catalog.CountAsync(Ct));
                 }
 
                 // Now re-run with 0 pending migrations and all groups enabled: remaining groups (Admin + Fonts) must run!
@@ -375,8 +375,8 @@ public sealed partial class Flows
                 await using var scope2 = full.Services.CreateAsyncScope();
                 var db2 = scope2.ServiceProvider.GetRequiredService<OurChapterDbContext>();
                 Assert.Equal(1, await db2.Users.CountAsync(Ct));
-                Assert.Equal(3, await db2.Catalog.CountAsync(x => x.Kind == "font", Ct));
-                Assert.Equal(48, await db2.Catalog.CountAsync(Ct));
+                Assert.Equal(18, await db2.Catalog.CountAsync(x => x.Kind == "font", Ct));
+                Assert.Equal(103, await db2.Catalog.CountAsync(Ct));
             }
             else if (applyMigrations && !applySeeding)
             {
@@ -408,7 +408,7 @@ public sealed partial class Flows
                 await using var scope = seededHost.Services.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
                 Assert.Equal(1, await db.Users.CountAsync(Ct));
-                Assert.Equal(48, await db.Catalog.CountAsync(Ct));
+                Assert.Equal(103, await db.Catalog.CountAsync(Ct));
             }
             else
             {
@@ -496,8 +496,8 @@ public sealed partial class Flows
                 var admin = await db.Users.SingleAsync(u => u.NormalizedEmail == distinctAdminEmail.ToUpperInvariant(), Ct);
                 Assert.Equal(14, await db.UserClaims.CountAsync(c => c.UserId == admin.Id && c.ClaimType == AdminPermissions.ClaimType, Ct));
 
-                // All 16 SQL script IDs preserved, 0 duplicates, total 48 catalog items
-                Assert.Equal(48, await db.Catalog.CountAsync(Ct));
+                // All 16 SQL script IDs preserved, 0 duplicates, total 103 catalog items
+                Assert.Equal(103, await db.Catalog.CountAsync(Ct));
                 var existingIds = (await db.Catalog.Select(x => x.Id).ToListAsync(Ct)).ToHashSet();
                 foreach (var studioEntry in StudioCatalogSeedData.Entries)
                 {
@@ -520,7 +520,7 @@ public sealed partial class Flows
                 _ = restartHost.CreateClient();
                 await using var scope = restartHost.Services.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
-                Assert.Equal(48, await db.Catalog.CountAsync(Ct));
+                Assert.Equal(103, await db.Catalog.CountAsync(Ct));
             }
         }
         finally
@@ -658,8 +658,8 @@ public sealed partial class Flows
             Assert.Empty(await db.Database.GetPendingMigrationsAsync(Ct));
             Assert.Equal(1, await db.Users.CountAsync(Ct));
             Assert.Equal(14, await db.UserClaims.CountAsync(c => c.ClaimType == AdminPermissions.ClaimType, Ct));
-            Assert.Equal(48, await db.Catalog.CountAsync(Ct));
-            Assert.Equal(49, await db.SeedRecords.CountAsync(Ct));
+            Assert.Equal(103, await db.Catalog.CountAsync(Ct));
+            Assert.Equal(107, await db.SeedRecords.CountAsync(Ct));
         }
         finally
         {
@@ -733,7 +733,7 @@ public sealed partial class Flows
                 var db = scope.ServiceProvider.GetRequiredService<OurChapterDbContext>();
                 Assert.Equal(1, await db.Users.CountAsync(Ct));
                 Assert.Equal(14, await db.UserClaims.CountAsync(c => c.ClaimType == AdminPermissions.ClaimType, Ct));
-                Assert.Equal(48, await db.Catalog.CountAsync(Ct));
+                Assert.Equal(103, await db.Catalog.CountAsync(Ct));
             }
             Assert.NotEmpty(retryLogs.Messages);
             Assert.Contains(retryLogs.Messages, m => m.Contains("Initial administrator created", StringComparison.Ordinal));

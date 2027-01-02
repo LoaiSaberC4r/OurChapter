@@ -1,6 +1,6 @@
 # REST operation inventory
 
-The 224 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
+The 226 operations below are generated from the test host. Parameter names appear in parentheses. See README.md for validation, errors, visibility, transport and lifecycle rules.
 
 | Method | Route | Required access | Input | Success |
 |---|---|---|---|---|
@@ -39,6 +39,7 @@ The 224 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/admin/catalog | catalog.manage | — | 200 CatalogView[] |
 | POST | /api/v1/admin/catalog | catalog.manage | CatalogInput | 200 Receipt |
 | PUT | /api/v1/admin/catalog/{id} | catalog.manage | CatalogInput (id) | 200 Receipt |
+| POST | /api/v1/admin/catalog/assets | catalog.manage | bytes (kind, rightsConfirmed, fileName) | 200 CatalogAssetView |
 | GET | /api/v1/admin/couples | couples.read | — (offset) | 200 CoupleInfo[] |
 | GET | /api/v1/admin/health | platform.read | — (offset) | 200 ServiceHealth |
 | GET | /api/v1/admin/jobs | jobs.manage | — (kind, state, offset) | 200 JobView[] |
@@ -111,6 +112,7 @@ The 224 operations below are generated from the test host. Parameter names appea
 | GET | /api/v1/capsules/{id}/media/{file} | Member and capsule policy | — (id, file) | 200/206 stream |
 | POST | /api/v1/capsules/{id}/seal | Member and capsule policy | — (id, version) | 200 — |
 | GET | /api/v1/catalog | Account | — | 200 CatalogView[] |
+| GET | /api/v1/catalog/assets/{id} | Account | — (id) | 200/206 stream |
 | GET | /api/v1/categories | Active membership or pending founder | — | 200 CategoryView[] |
 | POST | /api/v1/categories | Active membership or pending founder | CategoryInput | 200 Receipt |
 | PUT | /api/v1/categories/{id} | Active membership or pending founder | CategoryInput (id) | 200 Receipt |

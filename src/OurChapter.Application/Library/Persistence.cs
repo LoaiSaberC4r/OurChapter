@@ -10,4 +10,5 @@ public partial interface IStore
     DbSet<Category> Categories { get; }
     DbSet<Memory> Memories { get; }
     DbSet<CatalogItem> Catalog { get; }
+    DbSet<CatalogAsset> CatalogAssets { get; }
 }

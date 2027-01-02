@@ -7,19 +7,40 @@ namespace OurChapter.Infrastructure.Media;
 // animations, external references or an unbounded decode. Never transcode user originals.
 internal static class CatalogArtwork
 {
+    private static ReadOnlySpan<byte> PngSignature => [137, 80, 78, 71, 13, 10, 26, 10];
+
     private static void Check(bool ok) => Require(ok, "category.style");
 
     public static void Verify(string uri)
     {
         var png = Convert.FromBase64String(uri["data:image/png;base64,".Length..]);
+        VerifyBytes(png);
+    }
+
+    public static void VerifyBytes(ReadOnlySpan<byte> png)
+    {
+        Check(png.Length > 24 && png.StartsWith(PngSignature));
         try { Decode(png); }
         catch (Exception e) when (e is InvalidDataException or EndOfStreamException)
         { throw new Rule("category.style"); }
     }
 
+    // Verify font binary magic bytes (.woff2, .woff, .otf, .ttf) without parsing external references.
+    public static string VerifyFontBytes(ReadOnlySpan<byte> font)
+    {
+        Require(font.Length >= 16 && font.Length <= 4 * 1024 * 1024, "catalog.asset");
+        if (font.StartsWith("wOF2"u8)) return "font/woff2";
+        if (font.StartsWith("wOFF"u8)) return "font/woff";
+        if (font.StartsWith("OTTO"u8)) return "font/otf";
+        if ((font[0] == 0x00 && font[1] == 0x01 && font[2] == 0x00 && font[3] == 0x00) ||
+            font.StartsWith("true"u8))
+            return "font/ttf";
+        throw new Rule("catalog.asset");
+    }
+
     private static void Decode(ReadOnlySpan<byte> png)
     {
-        // CategoryStyle has already checked the signature and the encoded byte limit.
+        // PNG signature has already been verified.
         png = png[8..];
         int width = 0, height = 0, channels = 0;
         using var pixels = new MemoryStream();

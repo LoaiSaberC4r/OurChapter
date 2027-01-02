@@ -25,6 +25,15 @@ internal sealed class StudioCatalogSeeder(
             trackedKeys,
             ct);
 
+        await CatalogSeedSupport.RefreshUntouchedSeededGroupAsync(
+            db,
+            clock,
+            GroupName,
+            "refresh:v2",
+            items,
+            trackedKeys,
+            ct);
+
         if (result.Created > 0 && result.CreatedByKind is not null)
         {
             logger.LogInformation(

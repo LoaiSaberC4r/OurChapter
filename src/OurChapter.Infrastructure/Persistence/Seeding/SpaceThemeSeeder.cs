@@ -25,6 +25,15 @@ internal sealed class SpaceThemeSeeder(
             trackedKeys,
             ct);
 
+        await CatalogSeedSupport.RefreshUntouchedSeededGroupAsync(
+            db,
+            clock,
+            GroupName,
+            "refresh:v2",
+            items,
+            trackedKeys,
+            ct);
+
         logger.LogInformation(
             "Space themes created: {Created}, skipped: {Skipped}.",
             result.Created,
