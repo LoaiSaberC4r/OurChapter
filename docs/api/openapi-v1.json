@@ -9672,6 +9672,13 @@
               "null",
               "string"
             ]
+          },
+          "authorAvatarId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -10511,8 +10518,7 @@
       },
       "CommentEdit": {
         "required": [
-          "version",
-          "body"
+          "version"
         ],
         "type": "object",
         "properties": {
@@ -10525,7 +10531,21 @@
             "format": "int32"
           },
           "body": {
-            "type": "string"
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "mediaId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "clearMedia": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -11905,6 +11925,13 @@
               "string"
             ],
             "format": "int32"
+          },
+          "mediaId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -11970,6 +11997,20 @@
               "null",
               "string"
             ]
+          },
+          "authorAvatarId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "mediaId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -13654,6 +13695,17 @@
             "items": {
               "type": "string"
             }
+          },
+          "avatarMediaId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "clearAvatar": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -13941,6 +13993,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "avatarMediaId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },

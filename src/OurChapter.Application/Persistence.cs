@@ -8,6 +8,8 @@ public partial interface IStore
     DbSet<MemoryTag> MemoryTags { get; }
     Task FlushTagBatch(CancellationToken ct);
     Task<Dictionary<Guid, string>> MemberDisplayNames(Guid space, IEnumerable<Guid> userIds, CancellationToken ct);
+    Task<Dictionary<Guid, Guid>> MemberAvatars(Guid space, IEnumerable<Guid> userIds, CancellationToken ct);
+    Task<Asset?> SpaceMemberAvatar(Guid space, Guid assetId, CancellationToken ct);
     DbSet<Job> Jobs { get; }
     Task<int> SaveChangesAsync(CancellationToken ct);
 }

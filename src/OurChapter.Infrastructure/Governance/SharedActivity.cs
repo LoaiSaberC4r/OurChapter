@@ -26,7 +26,9 @@ internal sealed class SharedActivity(OurChapterDbContext db, Actor actor) : ISha
         }
         var ar = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar";
         var rows = await q.OrderByDescending(x => x.At).ThenByDescending(x => x.Id).Skip(Math.Max(0, offset)).Take(50).ToListAsync(ct);
-        var names = await db.MemberDisplayNames(actor.Space, rows.Select(x => x.UserId), ct);
+        var userIds = rows.Select(x => x.UserId).Distinct().ToArray();
+        var names = await db.MemberDisplayNames(actor.Space, userIds, ct);
+        var avatars = await db.MemberAvatars(actor.Space, userIds, ct);
         return rows.Select(x =>
         {
             var code = x.Action[40..];
@@ -41,7 +43,7 @@ internal sealed class SharedActivity(OurChapterDbContext db, Actor actor) : ISha
                 "favorite" or "shared-favorite" => ar ? "تغيير المفضلة" : "Favorite changed",
                 _ => ar ? "تم التحديث" : "Updated"
             };
-            return new AuditView(x.UserId, x.Target, code, x.At, x.Id, x.Fields, x.ResourceVersion, label, names.GetValueOrDefault(x.UserId));
+            return new AuditView(x.UserId, x.Target, code, x.At, x.Id, x.Fields, x.ResourceVersion, label, names.GetValueOrDefault(x.UserId), avatars.TryGetValue(x.UserId, out var avatarId) ? avatarId : null);
         }).ToList();
     }
 }

@@ -134,7 +134,14 @@ internal sealed partial class Accounts
     public async Task<Profile> Profile(CancellationToken ct)
     {
         var x = await Current(ct);
-        return new(x.Id, x.Email!, x.DisplayName, x.Language, x.Zone, x.NotifyEmail, x.TwoFactorEnabled, actor.Tenant, x.Muted);
+        Guid? avatarId = null;
+        if (x.AvatarMediaId is Guid id && await db.Assets.AsNoTracking().AnyAsync(a =>
+                a.Id == id && a.Kind == "photo" && a.State == "ready" && a.Deleted == null && a.Scope != "capsule" &&
+                ((a.SpaceId == null && a.UserId == actor.User) || (actor.Tenant != null && a.SpaceId == actor.Tenant && a.Scope == "shared")), ct))
+        {
+            avatarId = id;
+        }
+        return new(x.Id, x.Email!, x.DisplayName, x.Language, x.Zone, x.NotifyEmail, x.TwoFactorEnabled, actor.Tenant, x.Muted, avatarId);
     }
     public async Task Update(Preferences p, CancellationToken ct)
     {
@@ -144,6 +151,18 @@ internal sealed partial class Accounts
         {
             Require(p.Muted.Length <= 12 && p.Muted.All(k => k is "book" or "memory" or "date" or "comment" or "reaction" or "rediscovery" or "joined" or "capsule"));
             user.Muted = p.Muted.Distinct().ToArray();
+        }
+        if (p.ClearAvatar)
+        {
+            user.AvatarMediaId = null;
+        }
+        else if (p.AvatarMediaId is Guid avatarId)
+        {
+            var eligible = await db.Assets.AsNoTracking().AnyAsync(a =>
+                a.Id == avatarId && a.Kind == "photo" && a.State == "ready" && a.Deleted == null && a.Scope != "capsule" &&
+                ((a.SpaceId == null && a.UserId == actor.User) || (actor.Tenant != null && a.SpaceId == actor.Tenant && a.Scope == "shared")), ct);
+            Require(eligible, "media.unavailable", 404);
+            user.AvatarMediaId = avatarId;
         }
         user.DisplayName = Text(p.DisplayName, 120); user.Language = p.Language; user.Zone = p.Zone; user.NotifyEmail = p.NotifyEmail;
         Check(await users.UpdateAsync(user));

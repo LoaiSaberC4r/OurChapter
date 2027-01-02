@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using OurChapter.Application;
 using OurChapter.Application.Journey;
 using OurChapter.Application.Accounts;
+using OurChapter.Application.Governance;
 using OurChapter.Application.Library;
 
 namespace OurChapter.IntegrationTests;
@@ -104,5 +105,91 @@ public sealed partial class Flows
         Assert.Equal(mine.Id, (await a.GetFromJsonAsync<MemoryView>(url, Ct))!.Social!.Personal);
         (await a.DeleteAsync(Api + "interactions/" + second.Id + "?version=2", Ct)).EnsureSuccessStatusCode();
         Assert.Empty((await b.GetFromJsonAsync<MemoryView>(url, Ct))!.Social!.Reactions);
+    }
+
+    [Fact]
+    public async Task UserAvatarAndCommentMediaCollaboration()
+    {
+        async Task<Guid> UploadScopedPhoto(HttpClient client, string scope)
+        {
+            var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAIUlEQVR4nGP8y0AaYCFRPcOoBmIAC1GqkMCoBmIAyaEEAGgAATusqEGCAAAAAElFTkSuQmCC");
+            var response = await client.PostAsJsonAsync(Api + "media/uploads", new[] { new Upload(scope, "image/png", bytes.Length) }, Ct);
+            var asset = (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<UploadState[]>(Ct))!.Single();
+            var uploadUrl = Api + "media/uploads/" + asset.Id;
+            using var payload = new ByteArrayContent(bytes);
+            (await client.PutAsync(uploadUrl + "?offset=0", payload, Ct)).EnsureSuccessStatusCode();
+            await ProcessJobs();
+            Assert.Equal("ready", (await client.GetFromJsonAsync<UploadState>(uploadUrl, Ct))!.State);
+            return asset.Id;
+        }
+
+        using var a = FreshClient();
+        using var b = FreshClient();
+        using var outsider = FreshClient();
+        var (_, sharedPhoto, memory) = await WithMemory(a);
+        var (_, outsiderPhoto, _) = await WithMemory(outsider);
+        var invite = await InvitePartner(a, b);
+        (await b.PostAsJsonAsync(Api + "invitations/accept", invite, Ct)).EnsureSuccessStatusCode();
+
+        // UX-G12: Per-user personal avatar (distinct from couple space photo), partner authorized, outsider denied.
+        var aAvatar = await UploadScopedPhoto(a, "personal");
+        var bAvatar = await UploadScopedPhoto(b, "personal");
+        (await a.PutAsJsonAsync(Api + "account", new Preferences("Partner A", "en", "UTC", false, AvatarMediaId: aAvatar), Ct)).EnsureSuccessStatusCode();
+        (await b.PutAsJsonAsync(Api + "account", new Preferences("Partner B", "ar", "UTC", false, AvatarMediaId: bAvatar), Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NotFound, (await a.PutAsJsonAsync(Api + "account", new Preferences("Partner A", "en", "UTC", false, AvatarMediaId: outsiderPhoto), Ct)).StatusCode);
+
+        // Saving preferences without AvatarMediaId preserves existing avatar.
+        (await a.PutAsJsonAsync(Api + "account", new Preferences("Partner A", "ar", "UTC", false), Ct)).EnsureSuccessStatusCode();
+        var profileA = (await a.GetFromJsonAsync<Profile>(Api + "account", Ct))!;
+        Assert.Equal(aAvatar, profileA.AvatarMediaId);
+        var profileB = (await b.GetFromJsonAsync<Profile>(Api + "account", Ct))!;
+        Assert.Equal(bAvatar, profileB.AvatarMediaId);
+
+        // Partner B can read Partner A's personal avatar bytes; outsider gets 404.
+        (await b.GetAsync(Api + "media/" + aAvatar + "?size=small", Ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(Api + "media/" + aAvatar + "?size=small", Ct)).StatusCode);
+
+        // UX-G13: Comments support text+photo and photo-only, validate ready shared photo, and reject empty/outsider photo.
+        var commentPhoto = await UploadScopedPhoto(a, "shared");
+        Assert.Equal(HttpStatusCode.BadRequest, (await a.PostAsJsonAsync(Api + "interactions", new InteractionInput("memory", memory.Id, "comment", "   "), Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await a.PostAsJsonAsync(Api + "interactions", new InteractionInput("memory", memory.Id, "comment", "hi", MediaId: outsiderPhoto), Ct)).StatusCode);
+
+        var photoOnly = await Create(a, "interactions", new InteractionInput("memory", memory.Id, "comment", null, MediaId: commentPhoto));
+        var withTextAndPhoto = await Create(b, "interactions", new InteractionInput("memory", memory.Id, "comment", "Look at this!", Parent: photoOnly.Id, MediaId: sharedPhoto));
+
+        var list = (await b.GetFromJsonAsync<InteractionView[]>(Api + "interactions?resource=memory&target=" + memory.Id, Ct))!;
+        var rootView = Assert.Single(list, x => x.Id == photoOnly.Id);
+        var replyView = Assert.Single(list, x => x.Id == withTextAndPhoto.Id);
+        Assert.Null(rootView.Body);
+        Assert.Equal(commentPhoto, rootView.MediaId);
+        Assert.Equal(aAvatar, rootView.AuthorAvatarId);
+        Assert.Equal("Partner A", rootView.Author);
+        Assert.Equal("Look at this!", replyView.Body);
+        Assert.Equal(sharedPhoto, replyView.MediaId);
+        Assert.Equal(bAvatar, replyView.AuthorAvatarId);
+        Assert.Equal("Partner B", replyView.Author);
+
+        // Activity rows include AuthorAvatarId.
+        var activities = (await b.GetFromJsonAsync<AuditView[]>(Api + "memories/" + memory.Id + "/activities", Ct))!;
+        Assert.Contains(activities, x => x.AuthorAvatarId == aAvatar);
+
+        // Editing a comment can add text, swap media, and clear media.
+        (await a.PutAsJsonAsync(Api + "interactions/" + photoOnly.Id, new CommentEdit(1, "Added caption", sharedPhoto), Ct)).EnsureSuccessStatusCode();
+        (await a.PutAsJsonAsync(Api + "interactions/" + photoOnly.Id, new CommentEdit(2, "Caption only", ClearMedia: true), Ct)).EnsureSuccessStatusCode();
+        var afterEdit = Assert.Single((await b.GetFromJsonAsync<InteractionView[]>(Api + "interactions?resource=memory&target=" + memory.Id, Ct))!, x => x.Id == photoOnly.Id);
+        Assert.Equal("Caption only", afterEdit.Body);
+        Assert.Null(afterEdit.MediaId);
+
+        // Re-attach photo then soft-delete parent (has reply) -> clears both body and mediaId.
+        (await a.PutAsJsonAsync(Api + "interactions/" + photoOnly.Id, new CommentEdit(3, "Restored", commentPhoto), Ct)).EnsureSuccessStatusCode();
+        (await a.DeleteAsync(Api + "interactions/" + photoOnly.Id + "?version=4", Ct)).EnsureSuccessStatusCode();
+        var afterSoftDelete = Assert.Single((await b.GetFromJsonAsync<InteractionView[]>(Api + "interactions?resource=memory&target=" + memory.Id, Ct))!, x => x.Id == photoOnly.Id);
+        Assert.Null(afterSoftDelete.Body);
+        Assert.Null(afterSoftDelete.MediaId);
+
+        // Clearing personal avatar removes it from Profile and revokes partner read of personal photo.
+        (await a.PutAsJsonAsync(Api + "account", new Preferences("Partner A", "ar", "UTC", false, ClearAvatar: true), Ct)).EnsureSuccessStatusCode();
+        Assert.Null((await a.GetFromJsonAsync<Profile>(Api + "account", Ct))!.AvatarMediaId);
+        Assert.Equal(HttpStatusCode.NotFound, (await b.GetAsync(Api + "media/" + aAvatar + "?size=small", Ct)).StatusCode);
     }
 }

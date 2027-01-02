@@ -10,6 +10,7 @@ public sealed class Account : IdentityUser<Guid>
     public bool ErasureRequested { get; set; }
     public bool NotifyEmail { get; set; }
     public string[] Muted { get; set; } = [];
+    public Guid? AvatarMediaId { get; set; }
     public bool Wants(string kind) => kind == "security" || !Muted.Contains(kind == "capsule-author" ? "capsule" : kind);
 }
 public sealed class Session : Entity
