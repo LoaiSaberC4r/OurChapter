@@ -46,18 +46,22 @@ public sealed partial class Flows
         var space = Guid.NewGuid();
         await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO couple.Spaces(Id,Name,PhotoId,Since,Active,Restricted,Version) VALUES({space}, N'اختبار',NEWID(),'20200229',0,0,2)", Ct);
         await db.GetService<IMigrator>().MigrateAsync("20261222094248_BookRedoTrail", Ct);
-        var user = new Account { Id = Guid.NewGuid(), UserName = "legacy", NormalizedUserName = "LEGACY" };
-        db.Users.Add(user);
-        await db.SaveChangesAsync(Ct);
+        var userId = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO [identity].[AspNetUsers]
+                (Id, DisplayName, Language, Zone, Suspended, ErasureRequested, NotifyEmail, UserName, NormalizedUserName, EmailConfirmed, PhoneNumberConfirmed, TwoFactorEnabled, LockoutEnabled, AccessFailedCount, Muted)
+            VALUES
+                ({userId}, N'', N'en', N'UTC', 0, 0, 0, N'legacy', N'LEGACY', 0, 0, 0, 0, 0, N'[]')
+            """, Ct);
         var photo = Guid.NewGuid();
         var memory = Guid.NewGuid();
         var action = $"shared.{space:N}.memory.created";
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT media.Assets(Id,UserId,SpaceId,Scope,Mime,Kind,Size,Received,State,Created,Width,Height,Version,Voice)
-            VALUES({photo},{user.Id},{space},N'shared',N'image/jpeg',N'photo',1,1,N'ready',SYSUTCDATETIME(),10,10,1,0);
+            VALUES({photo},{userId},{space},N'shared',N'image/jpeg',N'photo',1,1,N'ready',SYSUTCDATETIME(),10,10,1,0);
             INSERT memories.Memories(Id,Title,[Date],[Primary],Tags,Links,Extras,Version,SpaceId)
             VALUES({memory},N'legacy','20200229',{photo},N'["أَمَل","امل","Trip"]',N'[]',N'[]',3,{space});
-            INSERT governance.Audit(Id,UserId,Target,Action,[At]) VALUES(NEWID(),{user.Id},{memory},{action},SYSUTCDATETIME());
+            INSERT governance.Audit(Id,UserId,Target,Action,[At]) VALUES(NEWID(),{userId},{memory},{action},SYSUTCDATETIME());
             """, Ct);
         await db.GetService<IMigrator>().MigrateAsync("20261222130840_SearchProjection", Ct);
         var book = Guid.NewGuid();
@@ -68,9 +72,11 @@ public sealed partial class Flows
             INSERT books.Books(Id,SpaceId,Title,Snapshot,Final,[Cursor],Version)
                 VALUES({book},{space},N'Legacy',{snapshot},0,1,1);
             INSERT books.Revisions(BookId,SpaceId,Number,Author,Operation,Snapshot,Action)
-                VALUES({book},{space},1,{user.Id},NEWID(),{snapshot},N'draft');
+                VALUES({book},{space},1,{userId},NEWID(),{snapshot},N'draft');
             """, Ct);
         await db.Database.MigrateAsync(Ct);
+        var upgradedUser = await db.Users.SingleAsync(u => u.Id == userId, Ct);
+        Assert.Null(upgradedUser.AvatarMediaId);
         var lines = await db.Database.SqlQuery<string>($"SELECT SearchKey AS Value FROM books.SearchLines WHERE SpaceId={space} AND BookId={book}").ToListAsync(Ct);
         Assert.Equal(2, lines.Count);
         Assert.Contains("امل", lines);
